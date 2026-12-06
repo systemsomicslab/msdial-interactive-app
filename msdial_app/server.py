@@ -1258,6 +1258,7 @@ def _application_config() -> dict[str, Any]:
     console_discovery = discover_console_paths()
     return {
         "default_console": default_console,
+        "catalog_database_path": os.environ.get("MSDIAL_REPOSITORY_CATALOG") or saved.get("catalog_database_path", ""),
         "default_queries": default_queries,
         "default_template": default_template,
         "default_peak_picking": peak_picking,
@@ -1844,8 +1845,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as error:
                     raise RuntimeError(
                         f"Could not retrieve {accession} metadata from {repository_label}. "
-                        "This operation reads the public repository API directly; an LLM/API key "
-                        f"is not required. Details: {error}"
+                        "This operation reads the configured schema-4 Catalog, read-only; "
+                        f"no LLM/API key or text-classification fallback is used. Details: {error}"
                     ) from error
                 self._json({"project": project.as_dict(), "workspace": metadata_workspace(project.as_dict())})
             elif parsed.path == "/api/repository/download":

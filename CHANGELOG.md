@@ -4,6 +4,16 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.75] - Unreleased
+
+### Changed
+- Accession inspection reads schema-4 Catalog projections from a configurable, read-only database,
+  listing analysis units, deciding levels, evidence and dispositions instead of guessing one study-wide
+  method from text. Unknown acquisition stays header-first; conflicts and execution dispositions refuse.
+- Accession plans require individual Catalog handoffs. A configured Catalog also checks MCP handoffs
+  against current projections; not-in-Catalog accessions never fall back to text heuristics.
+- Paths and MCP expose `catalog_database_path`; no schema migration or campaign restart is performed.
+
 ## [0.5.74] - Unreleased
 
 ### Fixed

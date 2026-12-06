@@ -1352,6 +1352,8 @@ def _repository_inspection(
     if str(workspace_unit_key or "").strip() and not analysis_unit_handoff:
         raise ValueError("workspace_unit_key names a Catalog unit's workspace, and needs its handoff.")
     if analysis_unit_handoff:
+        from .catalog_reader import verify_handoff
+        catalog_unit = verify_handoff(analysis_unit_handoff)
         curated = _curated_selection_context(
             curated_selection_path,
             analysis_unit_handoff,
@@ -1375,6 +1377,8 @@ def _repository_inspection(
         _apply_workspace_unit_key(
             project, workspace_unit_key, str(analysis_unit_handoff.get("analysis_unit_id") or "").strip()
         )
+        if catalog_unit:
+            project["repository_metadata"]["catalog_classification"] = catalog_unit
         return project, workspace
     response = _request_json(
         "POST",
@@ -1805,7 +1809,7 @@ def msdial_inspect_repository_metadata(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> dict[str, Any]:
-    """Extract per-sample metadata and publications from a public metabolomics accession."""
+    """List the accession's schema-4 Catalog units, classifications and dispositions (read-only)."""
     return _request_json(
         "POST",
         "/api/repository/metadata/inspect",
@@ -1814,6 +1818,21 @@ def msdial_inspect_repository_metadata(
         body={"repository": repository, "accession": accession},
         timeout=180,
     )
+
+
+@_mcp_tool()
+@_structured_validation_errors
+def msdial_set_catalog_database_path(
+    catalog_database_path: str,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+) -> dict[str, Any]:
+    """Configure the backend's reviewed schema-4 Catalog path; no migration or download occurs.
+
+    MSDIAL_REPOSITORY_CATALOG in the backend environment takes precedence over this saved path.
+    """
+    return _request_json("POST", "/api/settings/paths", host=host, port=port,
+                         body={"catalog_database_path": catalog_database_path})
 
 
 @_mcp_tool()
@@ -1935,6 +1954,19 @@ def msdial_repository_reanalysis_plan(
         workspace_unit_key=workspace_unit_key,
     )
     from .repository_qa import repository_internal_standard_evidence
+
+    if project.get("catalog_units") or project.get("selection_status") == "unit_selection_required":
+        return {
+            "status": "unit_selection_required",
+            "repository": project["repository"], "accession": project["accession"],
+            "catalog_database_path": project.get("catalog_database_path"),
+            "units": project.get("catalog_units", []),
+            "download": {"ready": False, "confirmation_required": True,
+                         "blocking_reasons": ["analysis_unit_handoff_required"]},
+            "next_decisions": ["Choose a Catalog unit; create its handoff and pass analysis_unit_handoff_path.",
+                               "Unknown acquisition requires raw-header preflight; contested evidence or execution dispositions refuse.",
+                               "Existing Class, bounded-download and execution approvals remain required."],
+        }
 
     if float(maximum_gb) <= 0:
         raise ValueError("maximum_gb must be greater than zero.")

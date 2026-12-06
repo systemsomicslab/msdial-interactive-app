@@ -430,6 +430,23 @@ function renderRepositoryMetadata() {
     ? publications.map((item) => item.doi || item.pubmed_id || item.title).filter(Boolean).join("; ")
     : "not provided by the repository response";
   summary.hidden = false;
+  if (workspace.catalog_units) {
+    editor.hidden = true;
+    rawWorkspace.hidden = true;
+    summary.innerHTML = `<strong>${escapeHtml(workspace.accession)}</strong> | ${escapeHtml(workspace.title)}<br>` +
+      `Catalog (read-only): ${escapeHtml(workspace.catalog_database_path)}<br>` +
+      `Choose one unit in the Catalog and create its handoff; pass analysis_unit_handoff_path to the reanalysis agent. ` +
+      `This accession cannot be downloaded or run as one combined analysis.<div class="table-wrap"><table>` +
+      `<thead><tr><th>Unit / source</th><th>Samples</th><th>Classification (value / state / deciding level)</th><th>Decision / evidence</th></tr></thead><tbody>` +
+      workspace.catalog_units.map((unit) => `<tr><td>${escapeHtml(unit.unit_id)}<br>${escapeHtml(unit.source_subrecord_id || "")}</td>` +
+        `<td>${unit.sample_count}</td><td>${Object.entries(unit.classification).map(([name, value]) =>
+          `${escapeHtml(name)}: ${escapeHtml(String(value.value))} / ${escapeHtml(value.state)} / ${escapeHtml(value.level || "unresolved")}`
+        ).join("<br>")}</td><td>${escapeHtml(unit.status)}<br>` +
+        `${unit.blocking_reasons.map(escapeHtml).join("<br>")}<br>${escapeHtml(unit.next_action)}` +
+        `<details><summary>Classification evidence and dispositions</summary><pre>${escapeHtml(JSON.stringify({classification: unit.classification, dispositions: unit.dispositions}, null, 2))}</pre></details></td></tr>`).join("") +
+      `</tbody></table></div>`;
+    return;
+  }
   summary.innerHTML = `<strong>${escapeHtml(workspace.accession || "Repository metadata")}</strong> | ` +
     `${escapeHtml(workspace.title || "Untitled project")}<br>` +
     `${(workspace.rows || []).length} sample row(s), ${(workspace.fields || []).length} metadata field(s). ` +
@@ -3507,6 +3524,7 @@ async function initialize() {
   $("#templatePath").value = state.config.default_template;
   $("#queriesPath").value = state.config.default_queries;
   $("#consolePath").value = state.config.default_console || "";
+  $("#catalogDatabasePath").value = state.config.catalog_database_path || "";
   $("#consoleSourceRoot").value = state.config.console_source_root || "";
   renderConsoleDiscovery(state.config.console_discovery);
   $("#pathSettingsInfo").textContent = state.config.settings_loaded
@@ -3607,7 +3625,7 @@ $("#inspectRepositoryMetadata").addEventListener("click", () => runUiAction(asyn
   button.textContent = "Inspecting metadata...";
   $("#repositoryMetadataSummary").hidden = false;
   $("#repositoryMetadataSummary").textContent =
-    "Reading the public repository API directly. No LLM or API key is used.";
+    "Reading units from the configured Catalog, read-only. No LLM or text-classification fallback is used.";
   setStatus(`Inspecting public repository metadata for ${accession}...`);
   try {
     const result = await api("/api/repository/metadata/inspect", {
@@ -3857,6 +3875,7 @@ $("#savePathSettings").addEventListener("click", () => runUiAction(async () => {
     method: "POST",
     body: JSON.stringify({
       console_path: $("#consolePath").value.trim(),
+      catalog_database_path: $("#catalogDatabasePath").value.trim(),
       console_source_root: $("#consoleSourceRoot").value.trim(),
       template_path: $("#templatePath").value.trim(),
       queries_path: $("#queriesPath").value.trim(),

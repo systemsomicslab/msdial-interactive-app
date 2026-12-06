@@ -10,6 +10,7 @@ from typing import Any
 APP_DIRECTORY_NAME = "MSDIALInteractive"
 SETTINGS_FILENAME = "settings.json"
 PATH_SETTING_KEYS = {
+    "catalog_database_path",
     "console_path",
     "console_source_kind",
     "console_source_root",

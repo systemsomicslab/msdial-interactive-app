@@ -41,6 +41,9 @@ def metadata_workspace(project: dict[str, Any]) -> dict[str, Any]:
         "publications": list(project.get("publications", [])),
         "metadata_sources": list(project.get("metadata_sources", [])),
         "repository_record": dict(project.get("repository_metadata", {})),
+        **({"catalog_units": list(project.get("catalog_units", [])),
+            "catalog_database_path": str(project.get("catalog_database_path", ""))}
+           if project.get("selection_status") == "unit_selection_required" else {}),
         "separation": str(project.get("separation", "Unknown")),
         "acquisition_mode": str(project.get("acquisition_mode", "Unknown")),
         "ion_mode": str(project.get("ion_mode", "Unknown")),
