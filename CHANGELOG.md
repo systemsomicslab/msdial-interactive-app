@@ -4,6 +4,18 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.73] - Unreleased
+
+### Changed
+- AIF (including All Ions/MSE represented as AIF) derives the deconvolution `Amplitude cut off` from
+  half the accepted MS1 Minimum peak height, rounded half up. Other LC-MS acquisition types and
+  zero-threshold diagnostics write 0. Mixed AIF/other acquisitions require separate runs.
+- An explicit `aif_ms2_amplitude_factor` answer/workflow override is recorded as such; non-default
+  factors are deviations. Run manifests, saved workflow settings and hash-bound `method.rules.json`
+  retain rule `aif_ms2dec_amplitude_cutoff_v1`, the factor and derived value. Console-owned
+  `method.keys.json` remains untouched and records the actual parsed method key. Methods drafts
+  report the factor, derived threshold and deviations.
+
 ## [0.5.72] - Unreleased
 
 GC-MS alignment's EI similarity tolerance, the quant-mass setting and the library-search amplitude cutoff in the Kovats template. Built from origin/main (0.5.71).

@@ -1079,6 +1079,7 @@ def _run_console_for_job(
                 timeout_seconds=entry["timeout_seconds"],
                 idle_timeout_seconds=entry["idle_timeout_seconds"],
                 data_types=preparation.get("data_types") or {},
+                ms2_deconvolution_amplitude_cutoff=preparation.get("ms2_deconvolution_amplitude_cutoff") or {},
                 refuse_viewing_restore=True,
             )
         except ViewingRestoreStands as error:

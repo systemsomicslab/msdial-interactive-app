@@ -1837,6 +1837,11 @@ def with_template_lipid_rt_check(state: dict[str, Any]) -> dict[str, Any]:
 def validate_workflow(state: dict[str, Any]) -> list[dict[str, str]]:
     state = with_template_lipid_rt_check(state)
     issues: list[dict[str, str]] = []
+    from .deconvolution import amplitude_cutoff_record
+    try:
+        amplitude_cutoff_record(state)
+    except ValueError as error:
+        issues.append({'level': 'error', 'message': str(error)})
     files = state.get("files", [])
     project_type = str(state.get("project_type", "lcms")).lower()
     if state.get("run_qa") and project_type == "lcms":
@@ -2912,6 +2917,8 @@ def prepare_run(
             project_type == "lcms" and method_state.get("height_matrix_export")
         ),
         "data_types": data_types,
+        "ms2_deconvolution_amplitude_cutoff": method_state.get("ms2_deconvolution_amplitude_cutoff"),
+        "method_rules_file": str(method_path.with_suffix('.rules.json')),
     }
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -2973,6 +2980,7 @@ def prepare_run(
         "project_file_requested": project_file_requested,
         "method_file": str(method_path),
         "manifest": str(manifest_path),
+        "ms2_deconvolution_amplitude_cutoff": method_state.get("ms2_deconvolution_amplitude_cutoff"),
         "command": command,
         # CARRIED THROUGH RATHER THAN RE-COPIED BY EACH CALLER.
         #
@@ -4985,6 +4993,10 @@ def refuse_blank_filtering_conflict(template_path: str | Path, lines: Iterable[s
 
 
 def _write_method(path: Path, state: dict[str, Any]) -> None:
+    from .deconvolution import amplitude_cutoff_record
+
+    cutoff = amplitude_cutoff_record(state)
+    state['ms2_deconvolution_amplitude_cutoff'] = cutoff
     template_path = Path(state["template_path"])
     lines = template_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     refuse_blank_filtering_conflict(template_path, lines)
@@ -5075,6 +5087,8 @@ def _write_method(path: Path, state: dict[str, Any]) -> None:
             "rt_correction_peak_selection_rt_weight", 0.5
         ),
     }
+    if project_type != 'gcms':
+        replacements['amplitude cut off'] = cutoff['value']
     # Keyed by the method-file label, in the order the Console documents them. Every value
     # falls back to the shared default, so what is written is what was validated.
     automatic_rt_replacements: dict[str, Any] = {
@@ -5258,6 +5272,9 @@ def _write_method(path: Path, state: dict[str, Any]) -> None:
         "extrapolation method (begin)",
         "extrapolation method (end)",
     }
+    if project_type != 'gcms' and 'amplitude cut off' not in found:
+        output.extend(['', '# Deconvolution', f"Amplitude cut off: {cutoff['value']}"])
+        found.add('amplitude cut off')
     for key, value in replacements.items():
         if key not in found:
             if project_type == "gcms" and key in gcms_no_auto_insert:
@@ -5276,6 +5293,11 @@ def _write_method(path: Path, state: dict[str, Any]) -> None:
             ]
         )
     path.write_text("\n".join(output) + "\n", encoding="utf-8")
+    path.with_suffix('.rules.json').write_text(json.dumps({
+        'schema': 'msdial-interactive-method-rules.v1',
+        'method_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+        'rules': [cutoff] if project_type != 'gcms' else [],
+    }, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def _write_msp_annotator_settings(run_directory: Path, state: dict[str, Any]) -> Path | None:
@@ -5421,6 +5443,7 @@ def _title_for_key(key: str) -> str:
         "number of threads": "Number of threads",
         "smoothing method": "Smoothing method",
         "minimum peak height": "Minimum peak height",
+        "amplitude cut off": "Amplitude cut off",
         "mass slice width": "Mass slice width",
         "minimum peak width": "Minimum peak width",
         "retention time begin": "Retention time begin",
