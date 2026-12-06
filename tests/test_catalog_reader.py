@@ -97,6 +97,8 @@ class CatalogTests(unittest.TestCase):
                 )
 
     def test_decided_units_are_separate_and_never_run_as_an_accession(self):
+        from msdial_app.repository_reanalysis import RepositoryProject
+        self.assertEqual(list(RepositoryProject.__dataclass_fields__)[12], "ion_mode")
         self.add_unit("ms1", "FullScan", 236)
         self.add_unit("dia", "DIA", 36)
         before = hashlib.sha256(self.path.read_bytes()).hexdigest()

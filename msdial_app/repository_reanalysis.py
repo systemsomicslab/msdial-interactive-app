@@ -195,8 +195,6 @@ class RepositoryProject:
     license: str = ""
     separation: str = "Unknown"
     acquisition_mode: str = "Unknown"
-    catalog_units: list[dict[str, Any]] = field(default_factory=list)
-    catalog_database_path: str = ""
     ion_mode: str = "Unknown"
     untargeted: bool | None = None
     sample_count: int | None = None
@@ -230,6 +228,8 @@ class RepositoryProject:
     # ran its convert stage, what came of it ("outcome"). Empty for a unit with nothing to convert, and then
     # not written at all, so such a unit's project reads as it always did.
     conversion_plan: dict[str, Any] = field(default_factory=dict)
+    catalog_units: list[dict[str, Any]] = field(default_factory=list)
+    catalog_database_path: str = ""
 
     def __post_init__(self) -> None:
         if self.publications and self.publication_status == "none_recorded":
