@@ -359,6 +359,8 @@ class ConsoleOutlivingItsBackend(unittest.TestCase):
                     self.assertEqual(200, int(status))
                     self.assertEqual(("orphaned_console", "stopped"), (answer["reason"], answer["orphaned_console_stop"]["result"]))
                     self.assertIs(False, loaded["run-1"]["orphaned_console"]["alive"])
+                    persisted = json.loads(server.JOBS_FILE.read_text(encoding="utf-8"))
+                    self.assertIs(False, persisted["jobs"]["run-1"]["orphaned_console"]["alive"])
                     self.assertIs(False, process_is_alive(child.pid, created))
                     # Asked again, the job is a finished one, and nothing is stopped or recorded again.
                     logged = len(loaded["run-1"]["logs"])
