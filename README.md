@@ -1134,7 +1134,7 @@ AZURE_OPENAI_API_VERSION  (optional)
 
 ## Per-file acquisition type
 
-The app writes `acquisition_type` for every CSV row. Mixed DDA/SWATH/AIF input
+The app writes `acquisition_type` for every CSV row. Mixed DDA/SWATH input
 requires an MS-DIAL build containing the fix from branch:
 
 ```text
@@ -1143,6 +1143,8 @@ fix/console-per-file-acquisition-type
 
 Older Console releases overwrite every row with the method-level acquisition
 type. The preflight screen warns when multiple acquisition types are present.
+AIF must run separately: its MS2 deconvolution cutoff is derived from half the
+accepted MS1 Minimum peak height; DDA/SWATH use 0. See [AIF cutoff provenance](docs/aif_amplitude_cutoff.md).
 
 ## Tests
 
