@@ -649,7 +649,17 @@ def _processing_sentence(workflow: dict[str, Any], project_type: str) -> str:
         f"retention-time and MS1 tolerances of {_value(workflow.get('alignment_rt_tolerance'))} min and "
         f"{_value(workflow.get('alignment_ms1_tolerance'))} Da."
         + _multi_energy_aif_sentence(workflow.get("multi_energy_aif_evidence") or {})
+        + _aif_amplitude_sentence(workflow.get('ms2_deconvolution_amplitude_cutoff') or {})
     )
+
+
+def _aif_amplitude_sentence(record: dict[str, Any]) -> str:
+    if not record.get('applied'):
+        return ''
+    deviation = ' (an explicit deviation from the default factor of 0.5)' if record.get('deviation') else ''
+    return (f" For AIF MS2 deconvolution, the amplitude cut-off was {_value(record.get('value'))}, "
+            f"calculated as {_value(record.get('factor'))} times the accepted MS1 minimum peak height "
+            f"and rounded to the nearest integer (half up; {record.get('rule_id')}){deviation}.")
 
 
 # What MsdialWorkbench#825 does with a multi-energy AIF file, as the Methods text and Table S1 state it.

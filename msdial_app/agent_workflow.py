@@ -55,6 +55,7 @@ SUPPORTED_ANSWER_KEYS = {
     "project_type", "ion_mode", "target_omics", "parameter_strategy",
     "target_peak_count", "target_peak_count_min", "target_peak_count_max",
     "minimum_peak_height", "smoothing_method", "acquisition_type",
+    "aif_ms2_amplitude_factor",
     "execute_rt_correction", "rt_correction_anchor_path",
     "rt_correction_selection_path", "rt_correction_peak_selection_mode",
     "rt_correction_peak_selection_rt_weight", "library_strategy", "libraries",
@@ -1232,6 +1233,8 @@ def _workflow(inspection: dict[str, Any], answers: dict[str, Any]) -> dict[str, 
         state["smoothing_method"] = str(answers["smoothing_method"])
     if answers.get("minimum_peak_height") is not None:
         state["minimum_peak_height"] = float(answers["minimum_peak_height"])
+    if 'aif_ms2_amplitude_factor' in answers:
+        state['aif_ms2_amplitude_factor'] = answers['aif_ms2_amplitude_factor']
     acquisition_type = answers.get("acquisition_type")
     if project_type == "gcms" and not acquisition_type:
         acquisition_type = "None"

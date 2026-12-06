@@ -5873,6 +5873,7 @@ def record_run_start(
     timeout_seconds: float | None = None,
     idle_timeout_seconds: float | None = None,
     data_types: dict[str, Any] | None = None,
+    ms2_deconvolution_amplitude_cutoff: dict[str, Any] | None = None,
     refuse_viewing_restore: bool = False,
 ) -> dict[str, Any]:
     """Open one run attempt in the unit's manifest, before its Console starts. Never raises, but for one case.
@@ -5928,6 +5929,7 @@ def record_run_start(
         "data_types": {
             key: value for key, value in (data_types or {}).items() if key != "decision"
         },
+        "ms2_deconvolution_amplitude_cutoff": dict(ms2_deconvolution_amplitude_cutoff or {}),
         # The process that starts the Console, identified the way a download lease's owner is.
         "backend": {
             "pid": os.getpid(),

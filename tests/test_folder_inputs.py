@@ -1235,7 +1235,8 @@ class TheRunKeepsEachRowsAcquisitionType(unittest.TestCase):
             os.environ, {"MSDIAL_ASSUME_FOLDER_TYPE_CSV_SUPPORTED": "1"}
         ):
             root = Path(temporary)
-            _manifest_path, prepared = self._prepare(root, {"*": "AIF", **{name: "SWATH" for name in SWATH_FOLDERS}})
+            # AIF now requires a separate run for its run-level MS2 cutoff; other per-file types are unchanged.
+            _manifest_path, prepared = self._prepare(root, {"*": "DDA", **{name: "SWATH" for name in SWATH_FOLDERS}})
             with open(prepared["input_path"], encoding="utf-8-sig", newline="") as handle:
                 written = {row["file_name"]: row["acquisition_type"] for row in csv.DictReader(handle)}
             # No QA matrix: the stand-in Console has no exporter to be asked for one.
@@ -1246,7 +1247,7 @@ class TheRunKeepsEachRowsAcquisitionType(unittest.TestCase):
             ran = {row[header.index("file_name")]: row[header.index("acquisition_type")] for row in parsed[1:]}
 
         self.assertNotIn("acquisition_type", prepared["preview"]["answer_seed"])
-        self.assertEqual({"AIF": 9, "SWATH": 3}, dict(Counter(written.values())))
+        self.assertEqual({"DDA": 9, "SWATH": 3}, dict(Counter(written.values())))
         self.assertEqual(written, ran)
 
     def test_rows_that_share_one_type_seed_that_type_not_the_units_label(self) -> None:
