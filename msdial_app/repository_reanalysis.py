@@ -1151,7 +1151,15 @@ class MetaboBankAdapter:
 from functools import partial
 from .catalog_reader import CatalogAdapter
 
-ADAPTERS = {name:partial(CatalogAdapter,name) for name in
+# Preserve the metadata-only bridge API used by Catalog's optional legacy collector.
+# These parsers no longer classify scientific fields. Interactive plans use CATALOG_ADAPTERS.
+ADAPTERS = {
+    "metabolomics_workbench": MetabolomicsWorkbenchAdapter,
+    "metabolights": MetaboLightsAdapter,
+    "mb_post": MbPostAdapter,
+    "metabobank": MetaboBankAdapter,
+}
+CATALOG_ADAPTERS = {name:partial(CatalogAdapter,name) for name in
             ('metabolomics_workbench','metabolights','mb_post','metabobank')}
 
 
@@ -1432,9 +1440,9 @@ def discover_candidates(
     workers: int = 4,
     client: RepositoryHttpClient | None = None,
 ) -> dict[str, Any]:
-    if repository not in ADAPTERS:
+    if repository not in CATALOG_ADAPTERS:
         raise ValueError(f"Unknown repository: {repository}")
-    adapter = ADAPTERS[repository](client)
+    adapter = CATALOG_ADAPTERS[repository](client)
     accessions = adapter.list_accessions()
     random.Random(seed).shuffle(accessions)
     inspected = []

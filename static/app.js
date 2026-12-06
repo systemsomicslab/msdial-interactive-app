@@ -514,6 +514,7 @@ function renderRepositoryQaMetadata(extraMessage = "") {
 
 function applyRepositoryProjectDefaults() {
   const project = state.repositoryProject || {};
+  if (project.catalog_units) return; // No accession-wide workflow guess for a multi-unit study.
   if (project.separation === "LC-MS") $("#projectType").value = "lcms";
   if (project.separation === "GC-MS") $("#projectType").value = "gcms";
   if (["Positive", "Negative"].includes(project.ion_mode)) {

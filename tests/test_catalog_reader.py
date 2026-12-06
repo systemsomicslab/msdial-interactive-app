@@ -6,12 +6,16 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 from msdial_app import catalog_reader as reader
 from msdial_app.repository_reanalysis import (
-    ADAPTERS,
+    CATALOG_ADAPTERS as ADAPTERS,
     EligibilityPolicy,
     evaluate_eligibility,
 )
@@ -196,6 +200,44 @@ class CatalogTests(unittest.TestCase):
         handoff["analysis_unit_id"] = "superseded-parent"
         with self.assertRaisesRegex(reader.CatalogReadError, "No parent scope"):
             reader.verify_handoff(handoff)
+
+    def test_backend_endpoint_reads_catalog_and_reports_missing_accessions_as_a_user_error(
+        self,
+    ):
+        from msdial_app import server
+
+        backend = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        thread = threading.Thread(target=backend.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def request(accession):
+                body = json.dumps(
+                    {"repository": "workbench", "accession": accession}
+                ).encode()
+                return urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{backend.server_port}/api/repository/metadata/inspect",
+                        data=body,
+                        headers={"Content-Type": "application/json"},
+                    ),
+                    timeout=10,
+                )
+
+            with request("ST000001") as response:
+                result = json.load(response)
+            self.assertEqual(result["workspace"]["catalog_units"][0]["unit_id"], "dda")
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                request("ST404")
+            with caught.exception as error:
+                self.assertEqual(error.code, 400)
+                self.assertIn(
+                    "not in the Catalog; classify it first", error.read().decode()
+                )
+        finally:
+            backend.shutdown()
+            backend.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

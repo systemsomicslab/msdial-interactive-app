@@ -75,7 +75,7 @@ from .repository_metadata import (
 )
 from .repository_qa import propose_repository_qa_targets
 from .repository_reanalysis import (
-    ADAPTERS,
+    CATALOG_ADAPTERS as ADAPTERS,
     EligibilityPolicy,
     evaluate_repository_execution_gate,
     request_download_cleanup,
@@ -1843,6 +1843,8 @@ class Handler(BaseHTTPRequestHandler):
                 }[adapter_name]
                 try:
                     project = inspector(accession)
+                except ValueError as error:
+                    raise ValueError(f"Catalog metadata unavailable: {error}") from error
                 except Exception as error:
                     raise RuntimeError(
                         f"Could not retrieve {accession} metadata from {repository_label}. "
