@@ -854,6 +854,7 @@ def _single_console_per_unit(manifest_text: Any, job_id: str) -> Iterator[None]:
                 del CONSOLE_SLOTS[key]
 
 
+@_flush_terminal_jobs
 def _cancel_job(job_id: str, reason: str = "") -> tuple[HTTPStatus, dict[str, Any]]:
     """Ask a run, a diagnostic or a repository download to stop.
 
