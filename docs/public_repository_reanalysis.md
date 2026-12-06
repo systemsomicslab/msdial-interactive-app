@@ -1,5 +1,15 @@
 # Public repository reanalysis
 
+Since **0.5.75**, accession inspection and planning read the configured schema-4
+Catalog, read-only. Configure its path in Guided setup > Paths or with
+`msdial_set_catalog_database_path`. See [Catalog classification](catalog_classification.md).
+The accession view lists units/subunits and their Catalog evidence; execute one
+reviewed unit through `analysis_unit_handoff_path`, never an accession-wide guess.
+The repository APIs described below are upstream metadata sources, not an
+Interactive scientific-classification fallback. The old `select` pilot examples
+are historical: current accession inspections carry `unit_selection_required`
+and do not produce accession-wide automatically selected runs.
+
 This experimental workflow prepares public untargeted LC-MS/MS DDA and
 DIA/AIF/SWATH projects for
 reproducible MS-DIAL reanalysis. The general Interactive application supports
@@ -673,10 +683,11 @@ python scripts/repository-reanalysis.py select metabobank `
 
 The selection JSON records inspected projects, selected projects, projects that
 need raw-header preflight, excluded projects, repository URLs, declared file
-sizes, inferred modality, ion mode, acquisition type, and every review reason.
+sizes, and every review reason. Current inspections carry Catalog unit classifications,
+not inferred accession-wide modality, ion mode or acquisition type.
 
-With seed `20260824`, a 5 GiB download limit, and a 40-sample limit, the current
-repository snapshot produced the following pilot pools:
+With seed `20260824`, a 5 GiB download limit, and a 40-sample limit, the historical
+2026-08-24 repository snapshot produced the following pilot pools:
 
 | Repository | Inspected | Immediately eligible | Raw-metadata review |
 | --- | ---: | ---: | ---: |
