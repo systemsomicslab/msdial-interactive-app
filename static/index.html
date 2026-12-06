@@ -80,7 +80,7 @@
           <div>
             <h2>Repository metadata handler</h2>
             <p class="muted">Inspect repository metadata, choose an ordered metadata hierarchy, and project it into MS-DIAL's single <code>Class</code> field. Original values remain in the reviewed metadata files.</p>
-            <p class="muted"><strong>No LLM or API key is used here.</strong> Inspect metadata reads the selected repository's public API directly. A compatible GPT/Claude desktop agent can operate the same workflow through the bundled MS-DIAL Interactive MCP server.</p>
+            <p class="muted"><strong>No LLM or API key is used here.</strong> Inspect metadata lists analysis units from the configured schema-4 Catalog (Guided setup &gt; Paths), read-only. Select one unit through its Catalog handoff before reanalysis; no accession-wide classification is guessed. A compatible GPT/Claude desktop agent can operate the same workflow through the bundled MS-DIAL Interactive MCP server.</p>
           </div>
         </div>
         <div class="repository-source-grid">
@@ -216,6 +216,9 @@
         </p>
         <div class="path-grid">
           <label>MS-DIAL Console<input id="consolePath" placeholder="/opt/msdial/MSDIALCUI or C:\...\MSDIALCUI.exe"></label>
+          <label>Repository Catalog database (schema 4, read-only)
+            <input id="catalogDatabasePath" placeholder="Path to the reviewed Catalog .sqlite file">
+          </label>
           <label>Detected Console candidates
             <select id="consoleCandidateSelect"><option value="">No candidates checked</option></select>
           </label>

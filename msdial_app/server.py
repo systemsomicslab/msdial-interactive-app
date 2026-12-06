@@ -75,7 +75,7 @@ from .repository_metadata import (
 )
 from .repository_qa import propose_repository_qa_targets
 from .repository_reanalysis import (
-    ADAPTERS,
+    CATALOG_ADAPTERS as ADAPTERS,
     EligibilityPolicy,
     evaluate_repository_execution_gate,
     request_download_cleanup,
@@ -1259,6 +1259,7 @@ def _application_config() -> dict[str, Any]:
     console_discovery = discover_console_paths()
     return {
         "default_console": default_console,
+        "catalog_database_path": os.environ.get("MSDIAL_REPOSITORY_CATALOG") or saved.get("catalog_database_path", ""),
         "default_queries": default_queries,
         "default_template": default_template,
         "default_peak_picking": peak_picking,
@@ -1842,11 +1843,13 @@ class Handler(BaseHTTPRequestHandler):
                 }[adapter_name]
                 try:
                     project = inspector(accession)
+                except ValueError as error:
+                    raise ValueError(f"Catalog metadata unavailable: {error}") from error
                 except Exception as error:
                     raise RuntimeError(
                         f"Could not retrieve {accession} metadata from {repository_label}. "
-                        "This operation reads the public repository API directly; an LLM/API key "
-                        f"is not required. Details: {error}"
+                        "This operation reads the configured schema-4 Catalog, read-only; "
+                        f"no LLM/API key or text-classification fallback is used. Details: {error}"
                     ) from error
                 self._json({"project": project.as_dict(), "workspace": metadata_workspace(project.as_dict())})
             elif parsed.path == "/api/repository/download":

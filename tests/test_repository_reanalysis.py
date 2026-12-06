@@ -12,8 +12,6 @@ from msdial_app.repository_reanalysis import (
     EligibilityPolicy,
     RepositoryFile,
     RepositoryProject,
-    _infer_acquisition,
-    _infer_ion_mode,
     _parse_apache_index,
     _parse_tab_blocks,
     _parse_workbench_downloads,
@@ -57,30 +55,6 @@ class RepositoryReanalysisTests(unittest.TestCase):
         )
         self.assertEqual(files[0].size_bytes, int(1.6 * 1024**3))
         self.assertEqual(files[0].url, "https://example.org/studydownload/ST1.zip")
-
-    def test_infer_acquisition(self) -> None:
-        cases = [
-            ("DDA-high res. LC-MS", "DDA"),
-            ("SWATH data-independent acquisition", "DIA"),
-            ("All-Ions fragmentation", "AIF"),
-            ("MRM targeted panel", "MRM"),
-            ("selected ion monitoring", "SIM"),
-            ('"instrumentMode": "Scan"', "FullScan"),
-        ]
-        for text, expected in cases:
-            with self.subTest(text=text):
-                self.assertEqual(_infer_acquisition(text), expected)
-
-    def test_inference_accepts_repository_filename_separators(self) -> None:
-        from msdial_app.repository_reanalysis import _infer_separation
-
-        self.assertEqual("LC-MS", _infer_separation("a_MTBLS555_LC-MS_metabolite_profiling.txt"))
-        self.assertEqual("GC-MS", _infer_separation("a_MTBLS527_GC-MS_mass_spectrometry.txt"))
-
-    def test_ion_mode_inference_requires_measurement_context(self) -> None:
-        self.assertEqual("Unknown", _infer_ion_mode("a positive correlation was observed"))
-        self.assertEqual("Positive", _infer_ion_mode("ion_mode: POSITIVE"))
-        self.assertEqual("Negative", _infer_ion_mode("negative ion mode ESI-"))
 
     def test_parse_apache_index(self) -> None:
         listing = (
