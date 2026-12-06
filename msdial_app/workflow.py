@@ -495,7 +495,28 @@ def find_console_source_root(console_path: str | Path) -> Path | None:
     return None
 
 
-def console_git_state(source_root: str | Path) -> dict[str, Any]:
+_CONSOLE_GIT_CACHE = {}
+_CONSOLE_GIT_CACHE_LOCK = threading.Lock()
+CONSOLE_GIT_CACHE_SECONDS = 15.0
+
+
+def console_git_state(source_root: str | Path, *, use_cache: bool = False) -> dict[str, Any]:
+    key=str(Path(source_root).expanduser().resolve())
+    if use_cache:
+        with _CONSOLE_GIT_CACHE_LOCK:
+            cached=_CONSOLE_GIT_CACHE.get(key)
+            if cached and time.monotonic()-cached[0] < CONSOLE_GIT_CACHE_SECONDS:
+                return copy.deepcopy(cached[1])
+    value=_read_console_git_state(source_root)
+    if use_cache:
+        with _CONSOLE_GIT_CACHE_LOCK:
+            if len(_CONSOLE_GIT_CACHE)>=64:
+                _CONSOLE_GIT_CACHE.clear()
+            _CONSOLE_GIT_CACHE[key]=(time.monotonic(),copy.deepcopy(value))
+    return value
+
+
+def _read_console_git_state(source_root: str | Path) -> dict[str, Any]:
     root = Path(source_root).expanduser().resolve()
     head = _git_output(root, "rev-parse", "HEAD")
     if not head:
@@ -659,7 +680,7 @@ def _console_inventory_mismatch(
     }
 
 
-def inspect_console_path(console_path: str | Path, source: str = "") -> dict[str, Any]:
+def inspect_console_path(console_path: str | Path, source: str = "", *, cache_git: bool = False) -> dict[str, Any]:
     path = Path(console_path).expanduser().resolve()
     if not path.is_file():
         return {"path": str(path), "exists": False, "source": source or "custom"}
@@ -793,7 +814,7 @@ def inspect_console_path(console_path: str | Path, source: str = "") -> dict[str
             "detail": detail,
         }
     if source_root:
-        result["git"] = console_git_state(source_root)
+        result["git"] = console_git_state(source_root, use_cache=cache_git)
         if provenance:
             result["matches_recorded_git_head"] = (
                 provenance.get("git_head") == result["git"].get("head")
@@ -851,7 +872,7 @@ def discover_console_paths(search_roots: Iterable[str | Path] | None = None) -> 
         if resolved.casefold() in seen:
             continue
         seen.add(resolved.casefold())
-        found.append(inspect_console_path(resolved, source))
+        found.append(inspect_console_path(resolved, source, cache_git=True))
     return {
         "configured_path": saved,
         "environment_path": environment,
