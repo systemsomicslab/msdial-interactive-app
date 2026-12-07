@@ -228,6 +228,8 @@ class RepositoryProject:
     # ran its convert stage, what came of it ("outcome"). Empty for a unit with nothing to convert, and then
     # not written at all, so such a unit's project reads as it always did.
     conversion_plan: dict[str, Any] = field(default_factory=dict)
+    catalog_units: list[dict[str, Any]] = field(default_factory=list)
+    catalog_database_path: str = ""
 
     def __post_init__(self) -> None:
         if self.publications and self.publication_status == "none_recorded":
@@ -766,12 +768,7 @@ class MetabolomicsWorkbenchAdapter:
         )
         detail_html = self.client.get_text(public_url)
         detail_text = _html_text(detail_html)
-        combined = " ".join(
-            value for row in [*summary, *analysis] for value in row.values()
-        ) + " " + detail_text
-        separation = _infer_separation(combined)
-        acquisition = _infer_acquisition(combined)
-        untargeted = _infer_untargeted(combined)
+        separation, acquisition, untargeted = 'Unknown','Unknown',None
         download_page = (
             f"{self.base}/data/DRCCStudySummary.php?Mode=SetupRawDataDownload&StudyID={accession}"
         )
@@ -788,7 +785,7 @@ class MetabolomicsWorkbenchAdapter:
             license=summary_row.get("license", ""),
             separation=separation,
             acquisition_mode=acquisition,
-            ion_mode=_infer_ion_mode(combined),
+            ion_mode='Unknown',
             untargeted=untargeted,
             sample_count=_parse_int(summary_row.get("number_of_samples", "")),
             files=files,
@@ -839,9 +836,7 @@ class MetaboLightsAdapter:
         records = self.client.get_json(f"{self.api}/studies/technology")
         result = []
         for record in records:
-            technology = str(record.get("technology") or "")
-            if _infer_separation(technology) in {"GC-MS", "LC-MS"}:
-                result.append(str(record["accession"]))
+            result.append(str(record["accession"]))
         return sorted(set(result))
 
     def inspect(self, accession: str) -> RepositoryProject:
@@ -851,7 +846,6 @@ class MetaboLightsAdapter:
         investigation = payload.get("isaInvestigation", {})
         studies = investigation.get("studies") or []
         study = studies[0] if studies else {}
-        study_text = json.dumps(investigation, ensure_ascii=False)
         assay_listing = self.client.get_json(f"{self.api}/studies/{accession}/assays")
         assay_names = [
             item.get("filename", "")
@@ -869,22 +863,19 @@ class MetaboLightsAdapter:
             )
             raw_names = _raw_names_from_assay(text)
             files = _metabolights_files(accession, raw_names, file_index, self.public)
-            separation = _infer_separation(assay_name)
-            if separation == "Unknown":
-                separation = _infer_separation(text)
+            separation = 'Unknown'
             assay_groups.append(
                 {
                     "name": assay_name,
                     "text": text,
                     "separation": separation,
-                    "acquisition": _infer_acquisition(text),
+                    "acquisition": 'Unknown',
                     "files": files,
                     "total": 0 if any(item.size_bytes <= 0 for item in files) else sum(item.size_bytes for item in files),
                 }
             )
         selected_group = max(assay_groups, key=_metabolights_group_rank, default={})
         files = selected_group.get("files", [])
-        combined = study_text + " " + selected_group.get("text", "")
         unknown_sizes = [item.name for item in files if item.size_bytes <= 0]
         total = selected_group.get("total", 0)
         sample_count = len(study.get("materials", {}).get("samples", [])) or len(files) or None
@@ -899,8 +890,8 @@ class MetaboLightsAdapter:
             license=str(mtbls.get("datasetLicense") or _comment_value(study, "License")),
             separation=selected_group.get("separation", "Unknown"),
             acquisition_mode=selected_group.get("acquisition", "Unknown"),
-            ion_mode=_infer_ion_mode(combined),
-            untargeted=_infer_untargeted(combined),
+            ion_mode='Unknown',
+            untargeted=None,
             sample_count=sample_count,
             files=files,
             publications=_extract_publications(study.get("publications", [])),
@@ -988,14 +979,6 @@ class MbPostAdapter:
                 f"{self.base}/api/projects/{location}/files/{raw_items[0]['id']}"
             )
             profile_text = json.dumps(detail, ensure_ascii=False)
-        combined = " ".join(
-            [
-                str(project_data.get("title") or ""),
-                str(project_data.get("keywords") or ""),
-                str(project_data.get("description") or ""),
-                profile_text,
-            ]
-        )
         archive_size = int(listing.get("meta", {}).get("size") or 0)
         return RepositoryProject(
             repository=self.name,
@@ -1005,10 +988,10 @@ class MbPostAdapter:
             public_url=f"{self.base}/#/projects/{accession}",
             metadata_url=f"{self.base}/api/projects/{accession}",
             license="CC0 1.0",
-            separation=_infer_separation(combined),
-            acquisition_mode=_infer_acquisition(combined),
-            ion_mode=_infer_ion_mode(combined),
-            untargeted=_infer_untargeted(combined),
+            separation='Unknown',
+            acquisition_mode='Unknown',
+            ion_mode='Unknown',
+            untargeted=None,
             sample_count=len(primary_items) or None,
             files=files,
             publications=_extract_publications(
@@ -1121,16 +1104,6 @@ class MetaboBankAdapter:
         files, fallback_to_abf = _metabobank_raw_files(
             file_rows, raw_references, data_root
         )
-        combined = " ".join(
-            [
-                str(entry.get("title") or ""),
-                str(entry.get("description") or ""),
-                " ".join(_string_list(entry.get("studyType"))),
-                " ".join(_string_list(entry.get("experimentType"))),
-                " ".join(_string_list(entry.get("submissionType"))),
-                sdrf_text,
-            ]
-        )
         project = RepositoryProject(
             repository=self.name,
             accession=accession,
@@ -1139,10 +1112,10 @@ class MetaboBankAdapter:
             public_url=str(entry.get("url") or f"https://ddbj.nig.ac.jp/search/entry/metabobank/{accession}"),
             metadata_url=metadata_url,
             license=str(entry.get("license") or ""),
-            separation=_infer_separation(combined),
-            acquisition_mode=_infer_acquisition(combined),
-            ion_mode=_infer_ion_mode(combined),
-            untargeted=_infer_untargeted(combined),
+            separation='Unknown',
+            acquisition_mode='Unknown',
+            ion_mode='Unknown',
+            untargeted=None,
             sample_count=len(sdrf_rows) or None,
             files=files,
             publications=_metabobank_publications(entry.get("publication")),
@@ -1175,12 +1148,19 @@ class MetaboBankAdapter:
         return self.inspect(accession)
 
 
+from functools import partial
+from .catalog_reader import CatalogAdapter
+
+# Preserve the metadata-only bridge API used by Catalog's optional legacy collector.
+# These parsers no longer classify scientific fields. Interactive plans use CATALOG_ADAPTERS.
 ADAPTERS = {
     "metabolomics_workbench": MetabolomicsWorkbenchAdapter,
     "metabolights": MetaboLightsAdapter,
     "mb_post": MbPostAdapter,
     "metabobank": MetaboBankAdapter,
 }
+CATALOG_ADAPTERS = {name:partial(CatalogAdapter,name) for name in
+            ('metabolomics_workbench','metabolights','mb_post','metabobank')}
 
 
 DECLARED_INSTRUMENT_FIELD = "project.repository_metadata.catalog_handoff.technical_settings.instrument"
@@ -1385,6 +1365,12 @@ def _campaign_conversion_reasons(project: RepositoryProject) -> list[str]:
 
 
 def evaluate_eligibility(project: RepositoryProject, policy: EligibilityPolicy) -> RepositoryProject:
+    if project.catalog_units or project.selection_status == "unit_selection_required":
+        project.eligible = False
+        project.selection_status = "unit_selection_required"
+        project.exclusion_reasons = ["Select one Catalog unit and supply its analysis_unit_handoff_path."]
+        project.blocking_reasons = ["analysis_unit_handoff_required"]
+        return project
     reasons = []
     review_reasons = []
     if project.separation == "Unknown":
@@ -1454,9 +1440,9 @@ def discover_candidates(
     workers: int = 4,
     client: RepositoryHttpClient | None = None,
 ) -> dict[str, Any]:
-    if repository not in ADAPTERS:
+    if repository not in CATALOG_ADAPTERS:
         raise ValueError(f"Unknown repository: {repository}")
-    adapter = ADAPTERS[repository](client)
+    adapter = CATALOG_ADAPTERS[repository](client)
     accessions = adapter.list_accessions()
     random.Random(seed).shuffle(accessions)
     inspected = []
@@ -16707,70 +16693,6 @@ def _metabobank_publications(value: Any) -> list[dict[str, str]]:
 def _html_text(value: str) -> str:
     without_scripts = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", value)
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", without_scripts)))
-
-
-def _infer_separation(text: str) -> str:
-    value = _normalized_metadata_text(text)
-    if re.search(r"\b(gc[- /]?ms|gc[- ]?tof|gas chromat)", value):
-        return "GC-MS"
-    if re.search(r"\b(u?plc|hplc|lc)[- /]?(q?tof|orbitrap|ms)|liquid chromat", value):
-        return "LC-MS"
-    return "Unknown"
-
-
-def _infer_acquisition(text: str) -> str:
-    value = _normalized_metadata_text(text)
-    if re.search(r"\b(mrm|multiple reaction monitoring)\b", value):
-        return "MRM"
-    if re.search(r"\b(srm|selected reaction monitoring)\b", value):
-        return "SRM"
-    if re.search(r"\b(sim|selected ion monitoring)\b", value):
-        return "SIM"
-    if re.search(r"\binstrument\s*mode\W{0,30}(?:full\s*)?scan\b|\bfull scan\b", value):
-        return "FullScan"
-    if re.search(r"\b(aif|all[- ]?ions?|all ion fragmentation|msall|mse)\b", value):
-        return "AIF"
-    if re.search(r"\b(dia|swath|data[- ]independent)\b", value):
-        return "DIA"
-    if re.search(r"\b(dda|auto\s*ms/?ms|data[- ]dependent)\b", value):
-        return "DDA"
-    return "Unknown"
-
-
-def _infer_ion_mode(text: str) -> str:
-    value = _normalized_metadata_text(text)
-    positive = bool(
-        re.search(
-            r"\bpos\b|\besi\s*\+|\bpositive\s+(?:ion|mode|polarity)|\b(?:ion mode|polarity|scan polarity)\W{0,20}positive\b",
-            value,
-        )
-    )
-    negative = bool(
-        re.search(
-            r"\bneg\b|\besi\s*-|\bnegative\s+(?:ion|mode|polarity)|\b(?:ion mode|polarity|scan polarity)\W{0,20}negative\b",
-            value,
-        )
-    )
-    if positive and negative:
-        return "Both"
-    if positive:
-        return "Positive"
-    if negative:
-        return "Negative"
-    return "Unknown"
-
-
-def _infer_untargeted(text: str) -> bool | None:
-    value = _normalized_metadata_text(text)
-    if re.search(r"\b(untargeted|non[- ]?targeted|nontargeted|global metabol|global lipid)", value):
-        return True
-    if re.search(r"\b(targeted|quantitative panel|mrm|srm|sim|selected ion monitoring)\b", value):
-        return False
-    return None
-
-
-def _normalized_metadata_text(text: str) -> str:
-    return re.sub(r"[_]+", " ", text.casefold())
 
 
 def _comment_value(study: dict[str, Any], name: str) -> str:
