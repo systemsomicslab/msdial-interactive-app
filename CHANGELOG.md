@@ -4,6 +4,27 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.75] - Unreleased
+
+### Changed
+- Accession inspection reads schema-4 Catalog projections from a configurable, read-only database,
+  listing analysis units, deciding levels, evidence and dispositions instead of guessing one study-wide
+  method from text. Unknown acquisition stays header-first; conflicts and execution dispositions refuse.
+- Accession plans require individual Catalog handoffs. A configured Catalog also checks MCP handoffs
+  against current projections; not-in-Catalog accessions never fall back to text heuristics.
+- Paths and MCP expose `catalog_database_path`; no schema migration or campaign restart is performed.
+
+## [0.5.74] - Unreleased
+
+### Fixed
+- Job updates no longer serialize/write the whole registry under `JOBS_LOCK`. A background writer
+  coalesces ordinary updates at a three-second interval; worker/POST completion and normal shutdown
+  flush the final state outside the lock. Replacement uses unique temporary files, fsync and atomic rename.
+- The compact registry omits logs. Per-job files keep at most 200 bounded lines / 64K characters;
+  legacy registries with embedded logs still load. In-memory job logs and the job API remain available.
+- Console discovery caches source Git facts for 15 seconds. Actual run provenance and explicit Console
+  inspection still read fresh facts; cached UI data cannot attest a production build.
+
 ## [0.5.73] - Unreleased
 
 ### Changed

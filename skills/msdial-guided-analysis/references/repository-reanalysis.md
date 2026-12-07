@@ -191,3 +191,16 @@ msdial_repository_reanalysis_plan(
 Do not bake the pilot's historical conclusions into other accessions. For this
 record too, report current repository and raw-header evidence before accepting
 negative DDA LC-MS lipidomics or any Class hierarchy.
+
+## Catalog classification (schema 4)
+
+Configure the backend's reviewed Catalog file with `msdial_set_catalog_database_path`
+or Guided setup > Paths > Repository Catalog database > Save paths. The environment
+variable `MSDIAL_REPOSITORY_CATALOG` takes precedence. Reconnect MCP after upgrading.
+
+Inspect/plan the accession to list its units and subunits. Do not turn the accession
+into a combined analysis, guess its method from study text, or carry a parent's Class
+approval to a child. Choose a unit and create its Catalog handoff, then pass
+`analysis_unit_handoff_path`. Unknown acquisition is header-first; contested evidence
+and execution/review dispositions refuse. Missing accessions must be classified in
+the Catalog first. Read `docs/catalog_classification.md` for frozen-handoff semantics.

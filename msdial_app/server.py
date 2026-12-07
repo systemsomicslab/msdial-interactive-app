@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import atexit
+import functools
 import copy
 import datetime as dt
 import json
@@ -73,7 +75,7 @@ from .repository_metadata import (
 )
 from .repository_qa import propose_repository_qa_targets
 from .repository_reanalysis import (
-    ADAPTERS,
+    CATALOG_ADAPTERS as ADAPTERS,
     EligibilityPolicy,
     evaluate_repository_execution_gate,
     request_download_cleanup,
@@ -582,7 +584,12 @@ def _load_persisted_jobs() -> dict[str, dict[str, Any]]:
     if not isinstance(jobs, dict):
         return {}
     now = dt.datetime.now().astimezone().isoformat()
-    for job in jobs.values():
+    from .job_store import read_logs
+    for job_id,job in jobs.items():
+        if not isinstance(job,dict):
+            continue
+        if 'logs' not in job:
+            job['logs']=read_logs(JOBS_FILE,job_id)
         if job.get("status") in LIVE_JOB_STATUSES:
             job["status"] = "interrupted"
             job["updated_at"] = now
@@ -635,18 +642,45 @@ def _orphaned_console(job: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _persist_jobs_locked() -> None:
-    JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ordered = sorted(
-        JOBS.items(),
-        key=lambda item: str(item[1].get("updated_at") or item[1].get("created_at") or ""),
-        reverse=True,
-    )[:100]
-    temporary = JOBS_FILE.with_suffix(".json.tmp")
-    temporary.write_text(
-        json.dumps({"jobs": dict(ordered)}, ensure_ascii=False, indent=2, default=str) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(JOBS_FILE)
+    global _JOBS_WRITER, _SAVED_TERMINAL_STATES
+    from .job_store import JobWriter
+    if _JOBS_WRITER is None or _JOBS_WRITER.path!=JOBS_FILE:
+        _JOBS_WRITER=JobWriter(JOBS_FILE,_snapshot_jobs)
+    terminal={key:job.get('status') for key,job in JOBS.items() if job.get('status') not in LIVE_JOB_STATUSES}
+    _JOBS_WRITER.request(urgent=terminal!=_SAVED_TERMINAL_STATES)
+    _SAVED_TERMINAL_STATES=terminal
+
+
+def _snapshot_jobs():
+    from .job_store import bounded_log_tail
+    with JOBS_LOCK:
+        ordered=sorted(JOBS.items(),key=lambda item:str(item[1].get('updated_at') or item[1].get('created_at') or ''),reverse=True)[:100]
+        jobs={key:copy.deepcopy({k:v for k,v in job.items() if k!='logs'}) for key,job in ordered}
+        logs={key:bounded_log_tail(job.get('logs') or []) for key,job in ordered}
+    return jobs,logs
+
+
+def _flush_jobs():
+    if _JOBS_WRITER is not None:
+        try:
+            _JOBS_WRITER.flush()
+        except Exception as error:
+            print(f'WARNING: final job-store persistence failed: {error}',file=sys.stderr)
+
+
+def _flush_terminal_jobs(function):
+    @functools.wraps(function)
+    def wrapped(*args,**kwargs):
+        try:
+            return function(*args,**kwargs)
+        finally:
+            _flush_jobs()
+    return wrapped
+
+
+_JOBS_WRITER=None
+_SAVED_TERMINAL_STATES={}
+atexit.register(_flush_jobs)
 
 
 JOBS.update(_load_persisted_jobs())
@@ -820,6 +854,7 @@ def _single_console_per_unit(manifest_text: Any, job_id: str) -> Iterator[None]:
                 del CONSOLE_SLOTS[key]
 
 
+@_flush_terminal_jobs
 def _cancel_job(job_id: str, reason: str = "") -> tuple[HTTPStatus, dict[str, Any]]:
     """Ask a run, a diagnostic or a repository download to stop.
 
@@ -1224,6 +1259,7 @@ def _application_config() -> dict[str, Any]:
     console_discovery = discover_console_paths()
     return {
         "default_console": default_console,
+        "catalog_database_path": os.environ.get("MSDIAL_REPOSITORY_CATALOG") or saved.get("catalog_database_path", ""),
         "default_queries": default_queries,
         "default_template": default_template,
         "default_peak_picking": peak_picking,
@@ -1562,6 +1598,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._static(parsed.path)
 
+    @_flush_terminal_jobs
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         try:
@@ -1806,11 +1843,13 @@ class Handler(BaseHTTPRequestHandler):
                 }[adapter_name]
                 try:
                     project = inspector(accession)
+                except ValueError as error:
+                    raise ValueError(f"Catalog metadata unavailable: {error}") from error
                 except Exception as error:
                     raise RuntimeError(
                         f"Could not retrieve {accession} metadata from {repository_label}. "
-                        "This operation reads the public repository API directly; an LLM/API key "
-                        f"is not required. Details: {error}"
+                        "This operation reads the configured schema-4 Catalog, read-only; "
+                        f"no LLM/API key or text-classification fallback is used. Details: {error}"
                     ) from error
                 self._json({"project": project.as_dict(), "workspace": metadata_workspace(project.as_dict())})
             elif parsed.path == "/api/repository/download":
@@ -2890,6 +2929,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+@_flush_terminal_jobs
 def _run_console_build_job(
     job_id: str, plan: dict[str, Any], select_after_build: bool
 ) -> None:
@@ -2922,6 +2962,7 @@ def _run_console_build_job(
             _persist_jobs_locked()
 
 
+@_flush_terminal_jobs
 def _run_library_download_job(job_id: str, catalog_id: str) -> None:
     with JOBS_LOCK:
         JOBS[job_id]["status"] = "running"
@@ -2979,6 +3020,7 @@ def _lease_header_reader(campaign: bool, log: Any) -> Any:
         return None
 
 
+@_flush_terminal_jobs
 def _run_repository_download_job(
     job_id: str,
     project: Any,
@@ -3288,6 +3330,7 @@ def _unvalidated_run_reason(artifacts: dict[str, Any], summary: dict[str, Any]) 
     )
 
 
+@_flush_terminal_jobs
 def _run_job(job_id: str, preparation: dict[str, Any]) -> None:
     def log(line: str) -> None:
         with JOBS_LOCK:
@@ -3598,6 +3641,7 @@ def _write_diagnostic_record(
         pass
 
 
+@_flush_terminal_jobs
 def _run_tuning_job(job_id: str, preparation: dict[str, Any]) -> None:
     def log(line: str) -> None:
         with JOBS_LOCK:
@@ -3836,6 +3880,7 @@ def _start_laboratory_normalize(body: dict[str, Any]) -> dict[str, Any]:
             "qa_figures": standard_figure}
 
 
+@_flush_terminal_jobs
 def _run_normalize_job(job_id: str, plan: dict[str, Any]) -> None:
     def log(line: str) -> None:
         with JOBS_LOCK:
@@ -3962,6 +4007,7 @@ def _preview_summary(review: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@_flush_terminal_jobs
 def _run_automatic_rt_preview_job(job_id: str, preparation: dict[str, Any]) -> None:
     def log(line: str) -> None:
         with JOBS_LOCK:
@@ -4109,6 +4155,7 @@ def _refuse_other_directory(job_id: str, job_directory: str, directory: str) -> 
         )
 
 
+@_flush_terminal_jobs
 def _run_rt_correction_job(job_id: str, preparation: dict[str, Any]) -> None:
     def log(line: str) -> None:
         with JOBS_LOCK:
