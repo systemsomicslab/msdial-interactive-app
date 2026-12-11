@@ -341,10 +341,18 @@ class PersonAcquisitionTests(unittest.TestCase):
             self.request["by_input"], result[person.RESULT_FIELD]["by_input"]
         )
 
+    def test_legacy_ms_levels_proof_is_explicit_in_the_applied_record(self):
+        entry = self.manifest["raw_metadata_preflight"]["summary"]["per_file"][0]
+        entry.pop("has_ms2")
+        result = self.decide()
+        self.assertIn(file_key(str(self.files[0])), result["assignments"])
+        _apply_disposition(self.manifest, result, result["assignments"])
+        self.assertIs(entry["has_ms2"], True)
+
     def test_two_questions_cannot_silently_share_one_question_code(self):
         import json
 
-        triage, digest = evidence(self.directory, self.proposals)
+        evidence(self.directory, self.proposals)
         question = self.directory / "unit-synthetic.json"
         payload = json.loads(question.read_bytes())
         payload["needs_person"].append(copy.deepcopy(payload["needs_person"][0]))

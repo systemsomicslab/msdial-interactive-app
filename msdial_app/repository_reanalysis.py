@@ -7123,6 +7123,8 @@ def _apply_disposition(
         if assigned and assigned.get("person_acquisition_decision"):
             entry["person_acquisition_decision"] = dict(assigned["person_acquisition_decision"])
             entry["acquisition_type"] = assigned["console_acquisition_type"]
+            # The assignment required confirmed MS2; legacy records may prove it through ms_levels only.
+            entry["has_ms2"] = True
         if assigned and assigned.get("processing_basis"):
             entry["console_processing_basis"] = assigned["processing_basis"]
     if kind == "run":
