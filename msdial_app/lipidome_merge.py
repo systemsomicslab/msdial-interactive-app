@@ -1940,12 +1940,28 @@ def reference_matched_ids(candidate_path: str | Path) -> set[str]:
     }
 
 
+_POLARITY_WORDS = frozenset({"pos", "neg", "positive", "negative"})
+
+
 def strip_polarity(name: str) -> str:
+    """The sample's name without its polarity: a trailing _pos/_neg, or else its one polarity word.
+
+    Instruments name files both ways: S1_POS, and 20240115_liver_POS_OT1 (Shimadzu sequences
+    put the polarity before the sample). A name holding no polarity word, or more than one
+    (Neg_Ctrl_POS_1), is left as it is, so nothing is paired on a guess.
+    """
     value = name.strip()
     for suffix in ("_pos", "_neg", "_positive", "_negative"):
         if value.lower().endswith(suffix):
             return value[: -len(suffix)]
-    return value
+    parts = re.split(r"([_\-. ])", value)
+    words = [index for index in range(0, len(parts), 2) if parts[index].lower() in _POLARITY_WORDS]
+    if len(words) != 1 or len(parts) < 3:
+        return value
+    index = words[0]
+    # Drop the word with the separator before it, or with the one after it when it leads the name.
+    stem = "".join(parts[:index - 1] + parts[index + 1:] if index else parts[index + 2:])
+    return stem if stem.strip("_-. ") else value
 
 
 _strip_polarity = strip_polarity

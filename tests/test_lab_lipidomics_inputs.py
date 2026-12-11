@@ -36,6 +36,7 @@ from msdial_app.lab_lipidomics import (
     split_by_polarity,
     write_canonical_text_db,
 )
+from msdial_app.lipidome_merge import strip_polarity
 from xlsx_fixture import (
     LOOKUP,
     NEGATIVE_LIBRARY,
@@ -606,6 +607,26 @@ class SampleTableTests(Workspace):
         self.assertEqual(["A", "B"], [row["stem"] for row in paired["rows"]])
         negative[0]["class_id"] = "GF"
         self.assertFalse(pair_sample_tables(positive, negative[:1] + [{"file_name": "C_Neg"}])["matched"])
+
+    def test_a_polarity_word_inside_the_name_pairs_too(self) -> None:
+        # Shimadzu sequences name the polarity before the sample: 20240115_liver_POS_OT1.
+        positive = [{"file_name": f"20240115_liver_esa_medaka_POS_{s}", "analytical_order": n}
+                    for n, s in enumerate(["ebi1", "OT1", "HFD1"], start=1)]
+        negative = [{"file_name": f"20240115_liver_esa_medaka_NEG_{s}", "analytical_order": n}
+                    for n, s in enumerate(["ebi1", "OT1", "HFD1"], start=1)]
+        paired = pair_sample_tables(positive, negative)
+        self.assertTrue(paired["matched"], paired["problems"])
+        self.assertEqual(["20240115_liver_esa_medaka_ebi1", "20240115_liver_esa_medaka_OT1",
+                          "20240115_liver_esa_medaka_HFD1"], [row["stem"] for row in paired["rows"]])
+
+    def test_the_polarity_word_is_removed_only_when_it_is_the_only_one(self) -> None:
+        self.assertEqual("S1", strip_polarity("S1_Pos"))
+        self.assertEqual("run-1", strip_polarity("POS-run-1"))
+        self.assertEqual("liver.QC.2", strip_polarity("liver.neg.QC.2"))
+        self.assertEqual("Neg_Ctrl_POS_1", strip_polarity("Neg_Ctrl_POS_1"))
+        self.assertEqual("Possum_1", strip_polarity("Possum_1"))
+        self.assertEqual("POS", strip_polarity("POS"))
+        self.assertEqual("Neg_Ctrl_1", strip_polarity("Neg_Ctrl_1_pos"))
 
 
 class LayoutTests(Workspace):
