@@ -16,6 +16,8 @@ header was read, explicitly gave Unknown and confirmed MS2. A typed header, miss
 input, file outside the unit, unapproved triage, unsupported Console type or absent answer is refused.
 Keys are paths relative to `input_directory`, case-insensitive, never basenames. Original headers stay
 unchanged; the disposition and per-file record retain the decision and `acquisition_type`, and the
+input lineage must match the exact kept archive member. One question code scopes the answer;
+duplicate acquisition questions are refused. Polarity-split inputs retain the same evidence. The
 CSV carries the decided Console type. Explicit AIF remains AIF; multi-energy capability/energy checks
 still apply, recorded separately as `console_processing_basis`.
 

@@ -1833,8 +1833,16 @@ def _decide_disposition_from_headers(
         decision = person_decisions.get(key)
         if decision is None:
             return None
+        from .curated_selection import _admitted_by_member, member_for
+
+        member = next((str(row["triage_member_path"]) for row in lineage_rows
+                       if file_key(str(row.get("path") or "")) == file_key(path) and row.get("triage_member_path")), "")
+        if not member:
+            member = member_for(path, str(manifest.get("input_directory") or ""), _admitted_by_member(curated))
         why = ""
-        if entry.get("outcome", OUTCOME_OK) not in READ_OUTCOMES:
+        if not member or relative_key(member) != relative_key(decision["member_path"]):
+            why = "person_acquisition_input_member_mismatch"
+        elif entry.get("outcome", OUTCOME_OK) not in READ_OUTCOMES:
             why = "person_acquisition_header_not_read"
         elif str(entry.get("acquisition_mode") or "").strip() != "Unknown" or entry_header_console(entry) is not None:
             why = "person_acquisition_header_already_resolved"
@@ -2040,16 +2048,18 @@ def _decide_disposition_from_headers(
         assignments[file_key(path)] = {
             "path": path, "console_acquisition_type": console, "polarity": polarity, "basis": basis,
         }
-        if basis == PERSON_BASIS:
-            input_key = relative_key(aif_input_key(path, manifest.get("input_directory")))
-            person_applied[input_key] = dict(person_decisions[input_key])
-            assignments[file_key(path)]["person_acquisition_decision"] = {
-                "rule": PERSON_RULE, "input_key": input_key, **person_decisions[input_key],
-            }
-            warn(PERSON_RULE)
         inferred = next((item for item in polarity_inferences if file_key(item["path"]) == file_key(path)), None)
         if inferred is not None:
             assignments[file_key(path)].update(polarity_source=POLARITY_SOURCE_FILE_NAME, polarity_token=inferred["token"])
+    # Both ordinary inputs and a polarity-split child's scan selection retain the same person evidence.
+    for assigned in assignments.values():
+        if assigned["basis"] == PERSON_BASIS:
+            input_key = relative_key(aif_input_key(assigned["path"], manifest.get("input_directory")))
+            person_applied[input_key] = dict(person_decisions[input_key])
+            assigned["person_acquisition_decision"] = {
+                "rule": PERSON_RULE, "input_key": input_key, **person_decisions[input_key],
+            }
+            warn(PERSON_RULE)
     if polarity_inferences:
         detail.append(
             f"{len(polarity_inferences)} input(s) whose raw header could not be read (unsupported_format) take their "

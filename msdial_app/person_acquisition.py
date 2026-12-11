@@ -123,6 +123,7 @@ def _read_evidence(directory: Path, unit_id: str):
 
 
 def validate_questions(triage: Mapping[str, Any]) -> None:
+    seen = False
     for question in triage.get("needs_person") or []:
         if not isinstance(question, dict):
             continue
@@ -136,17 +137,18 @@ def validate_questions(triage: Mapping[str, Any]) -> None:
             raise ValueError(
                 "Per-file acquisition questions require acquisition_unresolved in post_preflight v2"
             )
+        if seen:
+            raise ValueError(
+                "Only one acquisition_unresolved question may scope a person's answer"
+            )
+        seen = True
         _decisions(question.get(DECISIONS_FIELD), references=False)
 
 
-def resolve_triage_request(
-    triage: Mapping[str, Any], triage_sha256: str, directory: Path
-) -> dict[str, Any] | None:
-    """Bind exact file/type proposals to a real ancestral question and its review-log answer.
-
-    A person's development approval is never accepted as an answer. The normal
-    record-person-answer -> revision path must already have produced these bytes.
-    """
+def validate_decision_shape(
+    triage: Mapping[str, Any],
+) -> dict[str, dict[str, Any]] | None:
+    """Structural preview only; never proves that a person answered or makes a run ready."""
     if DECISIONS_FIELD not in triage:
         return None
     if (
@@ -165,6 +167,38 @@ def resolve_triage_request(
             "Person acquisition decisions must retain the acquisition_unresolved flag"
         )
     raw = _decisions(triage[DECISIONS_FIELD], references=True)
+    kept = {
+        relative_key(r["member_path"]): r
+        for r in [*(triage.get("rows") or []), *(triage.get("added_members") or [])]
+        if isinstance(r, dict) and r.get("member_path")
+    }
+    for key, item in raw.items():
+        member = kept.get(relative_key(item["member_path"]))
+        if member is None:
+            raise ValueError(
+                f"{key}: person decision names no kept member of this unit"
+            )
+        mode = member.get("acquisition_mode")
+        if mode != item["acquisition_type"] and not (
+            mode == "DIA" and item["acquisition_type"] in {"SWATH", "AIF"}
+        ):
+            raise ValueError(
+                f"{key}: kept member's acquisition differs from the person-decided type"
+            )
+    return raw
+
+
+def resolve_triage_request(
+    triage: Mapping[str, Any], triage_sha256: str, directory: Path
+) -> dict[str, Any] | None:
+    """Bind exact file/type proposals to a real ancestral question and its review-log answer.
+
+    A person's development approval is never accepted as an answer. The normal
+    record-person-answer -> revision path must already have produced these bytes.
+    """
+    raw = validate_decision_shape(triage)
+    if raw is None:
+        return None
     lines, entries, payloads, supersedes = _read_evidence(
         Path(directory), str(triage.get("unit_id") or "")
     )
@@ -188,24 +222,8 @@ def resolve_triage_request(
             and e.get("new_decision_id") == digest
             and isinstance(e.get("supersedes"), str)
         )
-    kept = {
-        relative_key(r["member_path"]): r
-        for r in [*(triage.get("rows") or []), *(triage.get("added_members") or [])]
-        if isinstance(r, dict) and r.get("member_path")
-    }
     resolved = {}
     for key, item in raw.items():
-        if relative_key(item["member_path"]) not in kept:
-            raise ValueError(
-                f"{key}: person decision names no kept member of this unit"
-            )
-        mode = kept[relative_key(item["member_path"])].get("acquisition_mode")
-        if mode != item["acquisition_type"] and not (
-            mode == "DIA" and item["acquisition_type"] in {"SWATH", "AIF"}
-        ):
-            raise ValueError(
-                f"{key}: kept member's acquisition differs from the person-decided type"
-            )
         ref = item["person_answer"]
         index = ref["seq"] - 1
         if index >= len(entries) or sha256(lines[index]) != ref["entry_sha256"]:

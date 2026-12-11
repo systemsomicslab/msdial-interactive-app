@@ -29,7 +29,12 @@ class PersonAcquisitionTests(unittest.TestCase):
         self.manifest = read_manifest(path)
         self.manifest["input_lineage"] = {
             "rows": [
-                {"path": str(p), "listed_as": [f"FILES/{p.name}"]} for p in self.files
+                {
+                    "path": str(p),
+                    "listed_as": [f"FILES/{p.name}"],
+                    "triage_member_path": f"FILES/{p.name}",
+                }
+                for p in self.files
             ]
         }
         summary = _summarize_raw_metadata(
@@ -132,6 +137,12 @@ class PersonAcquisitionTests(unittest.TestCase):
     def test_two_equal_basenames_are_kept_distinct(self):
         paths = [str(self.root / folder / "same.mzML") for folder in ("x", "y")]
         self.manifest.update(input_directory=str(self.root), input_candidates=paths)
+        self.manifest["input_lineage"] = {
+            "rows": [
+                {"path": path, "triage_member_path": f"{folder}/same.mzML"}
+                for path, folder in zip(paths, ("x", "y"))
+            ]
+        }
         self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
             [_header(path, "Unknown") for path in paths]
         )
@@ -215,7 +226,7 @@ class PersonAcquisitionTests(unittest.TestCase):
         for kind in ("SWATH", "AIF"):
             with self.subTest(kind=kind):
                 proposals = {
-                    "a.mzml": {"member_path": "A.mzML", "acquisition_type": kind}
+                    "a.mzml": {"member_path": "FILES/A.mzML", "acquisition_type": kind}
                 }
                 triage, digest = evidence(self.directory, proposals)
                 request = person.resolve_triage_request(triage, digest, self.directory)
@@ -290,7 +301,9 @@ class PersonAcquisitionTests(unittest.TestCase):
         self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
             [_header(str(self.files[0]), "Unknown", energies=[10.0, 20.0])]
         )
-        proposals = {"a.mzml": {"member_path": "A.mzML", "acquisition_type": "AIF"}}
+        proposals = {
+            "a.mzml": {"member_path": "FILES/A.mzML", "acquisition_type": "AIF"}
+        }
         triage, digest = evidence(self.directory, proposals)
         request = person.resolve_triage_request(triage, digest, self.directory)
         curated = self.manifest["project"]["repository_metadata"]["curated_selection"]
@@ -298,3 +311,42 @@ class PersonAcquisitionTests(unittest.TestCase):
         result = self.decide()
         self.assertEqual("skip", result["disposition"])
         self.assertIn("aif_multi_ce_awaiting_console", result["reasons"])
+
+    def test_input_key_cannot_apply_another_kept_members_evidence(self):
+        proposals = {
+            "a.mzml": {"member_path": "FILES/B.mzML", "acquisition_type": "DDA"}
+        }
+        triage, digest = evidence(self.directory, proposals)
+        request = person.resolve_triage_request(triage, digest, self.directory)
+        curated = self.manifest["project"]["repository_metadata"]["curated_selection"]
+        curated.update(triage_sha256=digest, **{person.REQUEST_FIELD: request})
+        result = self.decide()
+        self.assertNotIn(file_key(str(self.files[0])), result["assignments"])
+        self.assertEqual(
+            "person_acquisition_input_member_mismatch",
+            result[person.RESULT_FIELD]["refused"][0]["reason"],
+        )
+
+    def test_polarity_split_assignment_still_records_person_evidence(self):
+        self.manifest["input_candidates"] = [str(self.files[0])]
+        self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
+            [_header(str(self.files[0]), "Unknown", polarity="PolaritySwitching")]
+        )
+        curated = self.manifest["project"]["repository_metadata"]["curated_selection"]
+        curated["polarity_split"] = {"ion_mode": "Positive"}
+        result = self.decide()
+        assigned = result["assignments"][file_key(str(self.files[0]))]
+        self.assertIn("person_acquisition_decision", assigned)
+        self.assertEqual(
+            self.request["by_input"], result[person.RESULT_FIELD]["by_input"]
+        )
+
+    def test_two_questions_cannot_silently_share_one_question_code(self):
+        import json
+
+        triage, digest = evidence(self.directory, self.proposals)
+        question = self.directory / "unit-synthetic.json"
+        payload = json.loads(question.read_bytes())
+        payload["needs_person"].append(copy.deepcopy(payload["needs_person"][0]))
+        with self.assertRaisesRegex(ValueError, "Only one"):
+            person.validate_questions(payload)
