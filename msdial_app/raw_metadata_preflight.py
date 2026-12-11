@@ -1490,6 +1490,24 @@ def _decide_disposition_from_headers(
     detail: list[str] = []
     disagreements: list[dict[str, Any]] = []
     assignments: dict[str, dict[str, Any]] = {}
+    from .person_acquisition import (
+        BASIS as PERSON_BASIS, KEY_BASIS as PERSON_KEY_BASIS, REQUEST_FIELD as PERSON_REQUEST_FIELD,
+        RESULT_FIELD as PERSON_RESULT_FIELD, RULE as PERSON_RULE, relative_key, validate_request,
+    )
+
+    curated = mapping(mapping(mapping(manifest.get("project")).get("repository_metadata")).get("curated_selection"))
+    person_request = curated.get(PERSON_REQUEST_FIELD)
+    person_decisions: dict[str, dict[str, Any]] = {}
+    person_applied: dict[str, dict[str, Any]] = {}
+    person_refused: list[dict[str, str]] = []
+    person_error = ""
+    if person_request is not None:
+        try:
+            if curated.get("standing") != "accepted_decision":
+                raise ValueError("Person acquisition decisions require the approved revised triage")
+            person_decisions = validate_request(person_request, str(curated.get("triage_sha256") or ""))
+        except (ValueError, TypeError) as error:
+            person_error = str(error)
     # Each input whose polarity was read from its file name (FILE_NAME_POLARITY_RULE): recorded in the disposition,
     # on its assignment, and, for a split part, carried from its parent's split (manifest polarity_inferences).
     polarity_inferences: list[dict[str, Any]] = []
@@ -1575,6 +1593,10 @@ def _decide_disposition_from_headers(
             **({"polarity_inferences": polarity_inferences} if polarity_inferences else {}),
             **({"polarity_split": polarity_split_record()} if _polarity_split(manifest) else {}),
             **({"untargeted_inference": dict(untargeted_inference)} if untargeted_inference else {}),
+            **({PERSON_REQUEST_FIELD: person_request, PERSON_RESULT_FIELD: {
+                "rule": PERSON_RULE, "key_basis": PERSON_KEY_BASIS,
+                "by_input": dict(person_applied), "refused": list(person_refused),
+            }} if person_request is not None else {}),
             **extra,
             "assignments": assignments,
         }
@@ -1790,10 +1812,46 @@ def _decide_disposition_from_headers(
             )
         return result("skip")
 
+    if person_request is not None:
+        try:
+            candidate_keys = {relative_key(aif_input_key(path, manifest.get("input_directory"))) for path in candidates}
+            unknown_keys = sorted(set(person_decisions) - candidate_keys)
+            if unknown_keys:
+                person_error = "Person acquisition decision names input(s) outside this unit: " + ", ".join(unknown_keys)
+        except ValueError as error:
+            person_error = str(error)
+        if person_error:
+            reasons.append("person_acquisition_decision_refused")
+            detail.append(person_error)
+            person_refused.append({"input_key": "", "reason": person_error})
+            return result("skip", hold=True)
+
+    def person_decision(path: str, entry: Mapping[str, Any]) -> dict[str, Any] | None:
+        if not person_decisions:
+            return None
+        key = relative_key(aif_input_key(path, manifest.get("input_directory")))
+        decision = person_decisions.get(key)
+        if decision is None:
+            return None
+        why = ""
+        if entry.get("outcome", OUTCOME_OK) not in READ_OUTCOMES:
+            why = "person_acquisition_header_not_read"
+        elif str(entry.get("acquisition_mode") or "").strip() != "Unknown" or entry_header_console(entry) is not None:
+            why = "person_acquisition_header_already_resolved"
+        elif _entry_flag(entry, "has_ms2", 2) is not True:
+            why = "person_acquisition_ms2_not_confirmed"
+        if why:
+            person_refused.append({"input_key": key, "reason": why})
+            exclude(path, why)
+            return {"refused": True}
+        return decision
+
     header_based: set[str] = set()
     decided: list[tuple[str, dict[str, Any], str, str | None, str]] = []
     if readable:
         for path, entry in unreadable:
+            if person_decision(path, entry) is not None:
+                continue
             exclude(
                 path,
                 "raw_header_unsupported_format"
@@ -1813,6 +1871,8 @@ def _decide_disposition_from_headers(
                 f"({declared_as})."
             )
             for path, entry in unreadable:
+                if person_decision(path, entry) is not None:
+                    continue
                 decided.append((path, entry, declared_as, None, "declaration"))
 
     # HEADER FIRST (HEADER_RUN_METHODS). A read header decides each file, declared unit or not: what it gives
@@ -1821,6 +1881,11 @@ def _decide_disposition_from_headers(
     # settled with the rest of the unit (settle_overrides).
     unresolved_declared = 0
     for path, entry in readable:
+        person = person_decision(path, entry)
+        if person is not None:
+            if not person.get("refused"):
+                decided.append((path, entry, person["acquisition_type"], person["acquisition_type"], PERSON_BASIS))
+            continue
         header = str(entry.get("acquisition_mode") or "").strip()
         confidence = entry.get("confidence")
         confidence = float(confidence) if isinstance(confidence, (int, float)) else 0.0
@@ -1865,7 +1930,9 @@ def _decide_disposition_from_headers(
             # Product-ion-only data have no MS1 survey to find features in.
             exclude(path, "acquisition_out_of_scope:product_ion_only")
             continue
-        if basis == "declaration":
+        if basis == PERSON_BASIS:
+            console, console_basis = header_console, PERSON_BASIS
+        elif basis == "declaration":
             console, why = _declared_console_type(mode)
             warn(why)
             console_basis = "declaration"
@@ -1973,6 +2040,13 @@ def _decide_disposition_from_headers(
         assignments[file_key(path)] = {
             "path": path, "console_acquisition_type": console, "polarity": polarity, "basis": basis,
         }
+        if basis == PERSON_BASIS:
+            input_key = relative_key(aif_input_key(path, manifest.get("input_directory")))
+            person_applied[input_key] = dict(person_decisions[input_key])
+            assignments[file_key(path)]["person_acquisition_decision"] = {
+                "rule": PERSON_RULE, "input_key": input_key, **person_decisions[input_key],
+            }
+            warn(PERSON_RULE)
         inferred = next((item for item in polarity_inferences if file_key(item["path"]) == file_key(path)), None)
         if inferred is not None:
             assignments[file_key(path)].update(polarity_source=POLARITY_SOURCE_FILE_NAME, polarity_token=inferred["token"])
@@ -2176,7 +2250,10 @@ def _decide_disposition_from_headers(
             # MULTI-ENERGY AIF WITH #825 (AIF_MULTI_CE_RULE): run as AIF. The Console reads the energies from the
             # data and processes each file with its own per-file representative collision energy.
             for assignment in assignments.values():
-                assignment.update(basis=AIF_MULTI_CE_BASIS)
+                if assignment.get("basis") == PERSON_BASIS:
+                    assignment["processing_basis"] = AIF_MULTI_CE_BASIS
+                else:
+                    assignment.update(basis=AIF_MULTI_CE_BASIS)
             processing = (
                 "the configured Console has multi-energy AIF processing (MsdialWorkbench#825): it deconvolutes each "
                 "energy separately and represents each peak by the energy of its MS/MS reference-spectrum match, or "
@@ -2229,6 +2306,10 @@ def _decide_disposition_from_headers(
                 **extra,
                 **probe,
             )
+        if person_applied:
+            # An explicit Console AIF decision is not silently rewritten as SWATH.
+            return result("run", console_acquisition_type="AIF", ion_mode=polarity,
+                          aif_collision_energies=listed, **probe)
         for assignment in assignments.values():
             assignment.update(console_acquisition_type="SWATH", basis=AIF_AS_SWATH_BASIS)
         detail.append(

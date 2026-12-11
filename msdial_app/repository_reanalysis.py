@@ -7117,6 +7117,14 @@ def _apply_disposition(
         # header_console_acquisition_type.
         entry["console_acquisition_type"] = assigned["console_acquisition_type"] if assigned else None
         entry["console_acquisition_basis"] = assigned["basis"] if assigned else ""
+        entry.pop("person_acquisition_decision", None)
+        entry.pop("acquisition_type", None)
+        entry.pop("console_processing_basis", None)
+        if assigned and assigned.get("person_acquisition_decision"):
+            entry["person_acquisition_decision"] = dict(assigned["person_acquisition_decision"])
+            entry["acquisition_type"] = assigned["console_acquisition_type"]
+        if assigned and assigned.get("processing_basis"):
+            entry["console_processing_basis"] = assigned["processing_basis"]
     if kind == "run":
         project = project_from_dict(current["project"])
         project.acquisition_mode = str(disposition["console_acquisition_type"])
@@ -9502,7 +9510,8 @@ def _multi_energy_aif_blockers(manifest: dict[str, Any], console_path: str) -> l
     claimed = [
         Path(str(item.get("file") or "")).name
         for item in summary.get("per_file") or []
-        if isinstance(item, dict) and str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+        if isinstance(item, dict) and (str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+                                      or item.get("console_processing_basis") == AIF_MULTI_CE_BASIS)
     ]
     if not recorded:
         if not claimed:
@@ -9549,7 +9558,8 @@ def _multi_energy_aif_blockers(manifest: dict[str, Any], console_path: str) -> l
         key_of(item)
         for item in summary.get("per_file") or []
         if isinstance(item, dict)
-        and str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+        and (str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+             or item.get("console_processing_basis") == AIF_MULTI_CE_BASIS)
         and energy_set(item.get("ms2_collision_energies")) != recorded_for(key_of(item))
     ]
     if len(expected) < 2 or mismatched:

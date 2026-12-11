@@ -4,6 +4,16 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.77] - Unreleased
+
+### Added
+- A revised, approved post-preflight triage can assign DDA, SWATH or AIF to individual read-Unknown
+  inputs with confirmed MS2. Each decision binds the exact relative input path, kept archive member,
+  ancestral question and named person's review-log answer. The default remains exclusion of Unknown.
+- Dispositions and per-file records retain the rule, person-answer basis and answer evidence; the
+  analysis CSV carries the decided Console acquisition type. Typed headers and MS1-only inputs cannot
+  be overridden. An explicit person-decided AIF stays AIF; multi-energy Console checks still apply.
+
 ## [0.5.76] - Unreleased
 
 ### Fixed
