@@ -4,6 +4,15 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.76] - Unreleased
+
+### Fixed
+- Laboratory lipidomics pairs positive and negative files whose polarity word sits inside the name,
+  as Shimadzu sequences write it (`20240115_liver_POS_OT1` with `20240115_liver_NEG_OT1`). Before,
+  only a trailing `_pos`/`_neg` was removed, so such a batch was refused as unpaired. A name with no
+  polarity word, or with two (`Neg_Ctrl_POS_1`), is still left as it is. The merge's sample-order
+  check and the hydrophilic metabolomics workflow use the same stem.
+
 ## [0.5.75] - Unreleased
 
 ### Changed
