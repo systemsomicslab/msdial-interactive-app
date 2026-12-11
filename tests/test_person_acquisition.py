@@ -129,6 +129,42 @@ class PersonAcquisitionTests(unittest.TestCase):
         result = self.decide()
         self.assertEqual("skip", result["disposition"])
 
+    def test_two_equal_basenames_are_kept_distinct(self):
+        paths = [str(self.root / folder / "same.mzML") for folder in ("x", "y")]
+        self.manifest.update(input_directory=str(self.root), input_candidates=paths)
+        self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
+            [_header(path, "Unknown") for path in paths]
+        )
+        proposals = {
+            "X/SAME.mzML": {"member_path": "x/same.mzML", "acquisition_type": "DDA"}
+        }
+        triage, digest = evidence(self.directory, proposals)
+        request = person.resolve_triage_request(triage, digest, self.directory)
+        curated = self.manifest["project"]["repository_metadata"]["curated_selection"]
+        curated.update(triage_sha256=digest, **{person.REQUEST_FIELD: request})
+        result = self.decide()
+        self.assertEqual({file_key(paths[0])}, set(result["assignments"]))
+        self.assertEqual(paths[1], result["excluded_inputs"][0]["path"])
+
+    def test_a_rehashed_revision_cannot_change_the_type_the_question_proposed(self):
+        from person_acquisition_fixture import canonical
+        from person_acquisition_fixture import digest as sha
+
+        triage, _digest = evidence(self.directory, self.proposals)
+        triage[person.DECISIONS_FIELD]["a.MZML"]["acquisition_type"] = "SWATH"
+        triage["rows"][0]["acquisition_mode"] = "SWATH"
+        data = canonical(triage)
+        (self.directory / "unit-synthetic.r1.json").write_bytes(data)
+        log = self.directory / "review-log.jsonl"
+        import json
+
+        answer, revision = log.read_bytes().splitlines()
+        changed = json.loads(revision)
+        changed["new_decision_id"] = sha(data)
+        log.write_bytes(answer + b"\n" + canonical(changed) + b"\n")
+        with self.assertRaisesRegex(ValueError, "exact file and Console type"):
+            person.resolve_triage_request(triage, sha(data), self.directory)
+
     def test_evidence_hash_type_question_and_revision_are_bound(self):
         triage, digest = evidence(self.directory, self.proposals)
         for case in ("log", "type", "cause", "member"):
@@ -217,15 +253,31 @@ class PersonAcquisitionTests(unittest.TestCase):
 
         triage = _triage("a" * 64, [0, 1, 2], unit_id="AN-SYN-POS")
         triage["schema"] = "msdial-unit-triage.v2"
-        proposals = {MEMBERS[0][0]: {"member_path": MEMBERS[0][0], "acquisition_type": "DDA"}}
+        proposals = {
+            MEMBERS[0][0]: {"member_path": MEMBERS[0][0], "acquisition_type": "DDA"}
+        }
         ready, digest = evidence(self.directory, proposals, triage)
         request = person.resolve_triage_request(ready, digest, self.directory)
         handoff = _handoff(unit_id="AN-SYN-POS", ion_mode="Positive")
-        campaign = {"manifest_named": True, "approval_id": "synthetic-approval",
-                    "entry": {"curated_selection": {"triage_sha256": digest, person.REQUEST_FIELD: request}}}
-        options = dict(handoff=handoff, samples=handoff["sample_metadata"], triage=ready,
-                       triage_sha256=digest, triage_path=self.directory / "AN-SYN-POS.r1.json",
-                       handoff_file_sha256="a" * 64, campaign=campaign)
+        campaign = {
+            "manifest_named": True,
+            "approval_id": "synthetic-approval",
+            "entry": {
+                "curated_selection": {
+                    "triage_sha256": digest,
+                    person.REQUEST_FIELD: request,
+                }
+            },
+        }
+        options = {
+            "handoff": handoff,
+            "samples": handoff["sample_metadata"],
+            "triage": ready,
+            "triage_sha256": digest,
+            "triage_path": self.directory / "AN-SYN-POS.r1.json",
+            "handoff_file_sha256": "a" * 64,
+            "campaign": campaign,
+        }
         result = cs.apply_curated_selection(**options)
         self.assertEqual(request, result["provenance"][person.REQUEST_FIELD])
         campaign["entry"]["curated_selection"].pop(person.REQUEST_FIELD)
@@ -235,8 +287,9 @@ class PersonAcquisitionTests(unittest.TestCase):
 
     def test_multienergy_person_aif_still_requires_a_capable_console(self):
         self.manifest["input_candidates"] = [str(self.files[0])]
-        self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata([
-            _header(str(self.files[0]), "Unknown", energies=[10.0, 20.0])])
+        self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
+            [_header(str(self.files[0]), "Unknown", energies=[10.0, 20.0])]
+        )
         proposals = {"a.mzml": {"member_path": "A.mzML", "acquisition_type": "AIF"}}
         triage, digest = evidence(self.directory, proposals)
         request = person.resolve_triage_request(triage, digest, self.directory)

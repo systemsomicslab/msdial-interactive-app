@@ -3089,7 +3089,9 @@ class AifAsSwathTests(_Scratch):
         from msdial_app.repository_reanalysis import _part_end, held_by_disposition, plan_download_discard
 
         verdicts = {"a.mzML": {"method": "AIF", "targets": [], "energies": [10.0, 20.0, 40.0]}}
-        manifest, _files, result = self.campaign(verdicts, acquisition="AIF")
+        # This case needs an incapable Console, regardless of what is installed on the developer's PC.
+        with patch("msdial_app.workflow.multi_energy_aif_console", return_value=None):
+            manifest, _files, result = self.campaign(verdicts, acquisition="AIF")
         recorded = read_manifest(manifest)
 
         self.assertEqual("skipped_by_preflight", recorded["status"])
