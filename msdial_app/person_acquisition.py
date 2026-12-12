@@ -22,6 +22,8 @@ REQUEST_FIELD = "person_decided_acquisition_request"
 RESULT_FIELD = "person_decided_acquisition"
 KEY_BASIS = "path_relative_to_input_directory"
 TYPES = {"DDA", "SWATH", "AIF"}
+ACCEPTANCE_FIELD = "acquisition_acceptance"
+ACCEPTANCE_SCHEMA = "msdial-person-acquisition-acceptance.v1"
 
 
 def canonical(value: Any) -> bytes:
@@ -145,6 +147,88 @@ def validate_questions(triage: Mapping[str, Any]) -> None:
         _decisions(question.get(DECISIONS_FIELD), references=False)
 
 
+def question_proposals(triage: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    validate_questions(triage)
+    for question in triage.get("needs_person") or []:
+        if question.get("code") == QUESTION_CODE:
+            return _decisions(question.get(DECISIONS_FIELD), references=False)
+    raise ValueError("No exact per-input acquisition question was shown")
+
+
+def make_acceptance(
+    triage: Mapping[str, Any],
+    decision_id: str,
+    *,
+    all_shown: bool = False,
+    reject_all: bool = False,
+) -> dict[str, Any]:
+    """Encode a person's explicitly confirmed scope; never infer acceptance from free text."""
+    proposals = question_proposals(triage)
+    if sum((all_shown, reject_all)) != 1:
+        raise ValueError(
+            "Acquisition answers require explicit unit acceptance or rejection"
+        )
+    keys = set(proposals) if all_shown else set()
+    mapping = {
+        key: {
+            "member_path": proposals[key]["member_path"],
+            "acquisition_type": proposals[key]["acquisition_type"],
+        }
+        for key in sorted(keys)
+    }
+    return {
+        "schema": ACCEPTANCE_SCHEMA,
+        "question_decision_id": decision_id,
+        "key_basis": KEY_BASIS,
+        "mode": "all_shown" if all_shown else "none",
+        "accepted_by_input": mapping,
+        "mapping_sha256": sha256(canonical(mapping)),
+    }
+
+
+def accepted_inputs(
+    answer: Mapping[str, Any],
+    question_id: str,
+    proposals: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    acceptance = answer.get(ACCEPTANCE_FIELD)
+    if (
+        not isinstance(acceptance, dict)
+        or acceptance.get("schema") != ACCEPTANCE_SCHEMA
+        or acceptance.get("question_decision_id") != question_id
+        or acceptance.get("key_basis") != KEY_BASIS
+        or acceptance.get("mode") not in {"all_shown", "none"}
+        or not isinstance(acceptance.get("accepted_by_input"), dict)
+    ):
+        raise ValueError(
+            "Acquisition answer lacks its explicit structured acceptance scope"
+        )
+    raw = acceptance["accepted_by_input"]
+    if acceptance.get("mapping_sha256") != sha256(canonical(raw)):
+        raise ValueError("Accepted acquisition mapping hash does not hold")
+    accepted = _decisions(raw, references=False) if raw else {}
+    if acceptance["mode"] == "none":
+        if accepted:
+            raise ValueError("A reject-all answer accepts no inputs")
+    elif not accepted:
+        raise ValueError("An accepting answer must name at least one input")
+    if proposals is not None:
+        if acceptance["mode"] == "all_shown" and set(accepted) != set(proposals):
+            raise ValueError("Accept-all scope differs from the question shown")
+        for key, item in accepted.items():
+            proposal = proposals.get(key)
+            if (
+                not proposal
+                or proposal["acquisition_type"] != item["acquisition_type"]
+                or relative_key(proposal["member_path"])
+                != relative_key(item["member_path"])
+            ):
+                raise ValueError(
+                    "Structured acceptance names a different file or Console type than the question"
+                )
+    return accepted
+
+
 def validate_decision_shape(
     triage: Mapping[str, Any],
 ) -> dict[str, dict[str, Any]] | None:
@@ -251,16 +335,7 @@ def resolve_triage_request(
             raise ValueError(
                 f"{key}: the answer is not about an ancestor of this unit's triage"
             )
-        validate_questions(question_payload)
-        proposals = {}
-        for question in question_payload.get("needs_person") or []:
-            if isinstance(question, dict) and question.get("code") == QUESTION_CODE:
-                proposed_files = _decisions(
-                    question.get(DECISIONS_FIELD), references=False
-                )
-                if set(proposals) & set(proposed_files):
-                    raise ValueError("Duplicate acquisition proposal across questions")
-                proposals.update(proposed_files)
+        proposals = question_proposals(question_payload)
         proposed = proposals.get(key)
         if (
             not proposed
@@ -271,6 +346,23 @@ def resolve_triage_request(
             raise ValueError(
                 f"{key}: the answered question did not propose this exact file and Console type"
             )
+        accepted = accepted_inputs(answer, str(question_id), proposals)
+        if set(raw) != set(accepted):
+            raise ValueError(
+                "Revised acquisition mapping must equal the person's whole-unit acceptance"
+            )
+        for accepted_key, accepted_item in accepted.items():
+            current = raw[accepted_key]
+            if current["acquisition_type"] != accepted_item[
+                "acquisition_type"
+            ] or relative_key(current["member_path"]) != relative_key(
+                accepted_item["member_path"]
+            ):
+                raise ValueError(
+                    "Revised acquisition mapping differs from the accepted unit mapping"
+                )
+        if key not in accepted:
+            raise ValueError(f"{key}: the person did not explicitly accept this input")
         if not any(
             e.get("kind") == "revision"
             and e.get("new_decision_id") in ancestors
@@ -358,5 +450,16 @@ def validate_request(
         ):
             raise ValueError(
                 f"{key}: frozen request lacks its exact named person-answer entry"
+            )
+        accepted = accepted_inputs(entry, str(decision["question_decision_id"]))
+        item = accepted.get(key)
+        if (
+            not item
+            or item["acquisition_type"] != decision["acquisition_type"]
+            or relative_key(item["member_path"])
+            != relative_key(decision["member_path"])
+        ):
+            raise ValueError(
+                f"{key}: frozen decision exceeds the person's explicit acceptance"
             )
     return decisions

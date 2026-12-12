@@ -69,6 +69,20 @@ class PersonAcquisitionTests(unittest.TestCase):
             "acquisition_unresolved", result["excluded_inputs"][0]["reason"]
         )
 
+    def test_stale_decision_holds_whole_unit_without_silently_dropping_typed_input(self):
+        self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
+            [_header(str(path), "DDA") for path in self.files])
+        result = self.decide()
+        self.assertEqual("skip", result["disposition"])
+        self.assertTrue(result["hold"])
+        self.assertEqual({}, result["assignments"])
+        self.assertEqual([], result["excluded_inputs"])
+        self.assertIn("person_acquisition_decision_refused", result["reasons"])
+        self.manifest["project"]["repository_metadata"] = {}
+        replanned = self.decide()
+        self.assertEqual("run", replanned["disposition"])
+        self.assertEqual({file_key(str(path)) for path in self.files}, set(replanned["assignments"]))
+
     def test_case_insensitive_relative_input_is_decided_and_header_is_preserved(self):
         result = self.decide()
         self.assertEqual("run", result["disposition"], result)
@@ -347,7 +361,8 @@ class PersonAcquisitionTests(unittest.TestCase):
         result = self.decide()
         self.assertIn(file_key(str(self.files[0])), result["assignments"])
         _apply_disposition(self.manifest, result, result["assignments"])
-        self.assertIs(entry["has_ms2"], True)
+        self.assertNotIn("has_ms2", entry)
+        self.assertEqual("ms_levels", entry["person_acquisition_decision"]["ms2_evidence"])
 
     def test_two_questions_cannot_silently_share_one_question_code(self):
         import json

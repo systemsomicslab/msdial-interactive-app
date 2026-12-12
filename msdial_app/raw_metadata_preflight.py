@@ -653,6 +653,7 @@ def header_console_acquisition_type(method: str, isolation_targets: Any) -> tupl
 # held as before (AIF_MULTI_CE_HOLD).
 AIF_AS_SWATH_RULE = "single_ce_aif_as_swath_2026_10_07"
 AIF_AS_SWATH_BASIS = "aif_single_ce_as_swath"
+AIF_NATIVE_RULE = "aif_native_processing_2026_12_12"
 AIF_MULTI_CE_HOLD = "aif_multi_ce_awaiting_console"
 AIF_CE_UNRECORDED_HOLD = "aif_collision_energy_unrecorded"
 AIF_MULTI_CE_RULE = "multi_ce_aif_with_console_825"
@@ -1451,12 +1452,10 @@ def _decide_disposition_from_headers(
     acquisition is unresolved, is skipped as acquisition_unresolved, not excluded, where every other input is
     out of scope only for want of a runnable MS2 input beside it (MS1-only inputs).
 
-    AIF AS SWATH (user decision, 2026-10-07; AIF_AS_SWATH_RULE). A unit that would run as AIF counts the distinct
-    MS2 collision energies (ms2_collision_energies, 0.1 eV) over every input that runs. One runs it as SWATH,
-    recorded as aif_run_as_swath and on each assignment as basis aif_single_ce_as_swath. More than one holds it:
-    skip, with AIF_MULTI_CE_HOLD among the reasons and hold true, no assignment, and aif_collision_energies; so
-    does an input that records none (AIF_CE_UNRECORDED_HOLD). A unit to be split is split first, and each part is
-    decided by the rule on its own.
+    NATIVE AIF (user decision, 2026-12-12; AIF_NATIVE_RULE). All AIF inputs remain AIF, including single-CE
+    units. The former single-CE AIF-as-SWATH rule remains readable for historical dispositions only. Multiple
+    energies require #825; missing energies or an incapable Console still hold the unit, with no assignment.
+    A split unit's parts are decided separately, and each input uses only its own energy set.
 
     MULTI-ENERGY AIF WITH #825 (AIF_MULTI_CE_RULE). ``multi_energy_aif_console`` is the probe of the configured
     Console (workflow.multi_energy_aif_console); every AIF unit's disposition records it as given. Where it shows
@@ -1810,7 +1809,7 @@ def _decide_disposition_from_headers(
                 + ", ".join(Path(item).name for item in uninspected[:5])
                 + ". Preflight every input again."
             )
-        return result("skip")
+        return result("skip", **({"hold": True} if person_request is not None else {}))
 
     if person_request is not None:
         try:
@@ -1850,9 +1849,16 @@ def _decide_disposition_from_headers(
             why = "person_acquisition_ms2_not_confirmed"
         if why:
             person_refused.append({"input_key": key, "reason": why})
-            exclude(path, why)
             return {"refused": True}
         return decision
+
+    # The approved file set is indivisible: a stale/refused decision needs review, not a smaller run.
+    for path, entry in [*readable, *unreadable]:
+        person_decision(path, entry)
+    if person_refused:
+        reasons.append("person_acquisition_decision_refused")
+        detail.append("A person acquisition decision no longer applies; review and replan the complete unit.")
+        return result("skip", hold=True)
 
     header_based: set[str] = set()
     decided: list[tuple[str, dict[str, Any], str, str | None, str]] = []
@@ -2190,9 +2196,8 @@ def _decide_disposition_from_headers(
         return result("split", split_key)
     ((console, polarity),) = groups
     if console == "AIF":
-        # AIF AS SWATH (user decision, 2026-10-07; AIF_AS_SWATH_RULE). The distinct MS2 collision energies over
-        # every input that runs: one runs the unit as SWATH; more than one runs it as AIF with a #825 Console (also
-        # where the inputs' sets differ, on record: 2026-10-08) and holds it without; none recorded holds it.
+        # AIF stays AIF (user decision 2026-12-12), independent of a per-file person's decision.
+        # Multi-CE still requires #825, and each input retains its own recorded energy set.
         energies: set[float] = set()
         unrecorded: list[str] = []
         # Each recorded input's own energies: #825 chooses among the energies of one file, never across files.
@@ -2227,6 +2232,7 @@ def _decide_disposition_from_headers(
             if isinstance(multi_energy_aif_console, Mapping)
             else {}
         )
+        probe["aif_processing_policy"] = {"rule": AIF_NATIVE_RULE, "console_acquisition_type": "AIF"}
         ready = multi_energy_aif_ready(multi_energy_aif_console)
         if unrecorded or (len(listed) > 1 and not ready):
             assignments.clear()
@@ -2236,7 +2242,7 @@ def _decide_disposition_from_headers(
                     f"The unit runs as AIF with {len(listed)} distinct MS2 collision energies ("
                     + ", ".join(f"{value:g} eV" for value in listed)
                     + "). Multi-energy AIF is held, not run, and its raw data are kept until a Console that settles "
-                    f"an all-ion spot's representative collision energy exists ({AIF_AS_SWATH_RULE}); "
+                    f"an all-ion spot's representative collision energy exists ({AIF_NATIVE_RULE}); "
                     "the configured Console has no multi-energy AIF processing (MsdialWorkbench#825; probe "
                     f"{str((multi_energy_aif_console or {}).get('probe') or 'not_probed')}). Preflight the unit again "
                     "with a Console that has it."
@@ -2252,7 +2258,7 @@ def _decide_disposition_from_headers(
                         "scans carry no collision energy."
                         if ready
                         else "data are kept until a Console that settles an all-ion spot's collision energy exists "
-                        f"({AIF_AS_SWATH_RULE})."
+                        f"({AIF_NATIVE_RULE})."
                     )
                 )
             return result("skip", hold=True, aif_collision_energies=listed, **probe)
@@ -2316,22 +2322,19 @@ def _decide_disposition_from_headers(
                 **extra,
                 **probe,
             )
-        if person_applied:
-            # An explicit Console AIF decision is not silently rewritten as SWATH.
-            return result("run", console_acquisition_type="AIF", ion_mode=polarity,
-                          aif_collision_energies=listed, **probe)
         for assignment in assignments.values():
-            assignment.update(console_acquisition_type="SWATH", basis=AIF_AS_SWATH_BASIS)
+            assignment["processing_basis"] = AIF_NATIVE_RULE
         detail.append(
             f"The unit's {len(assignments)} AIF input(s) share one MS2 collision energy ({listed[0]:g} eV), so they "
-            f"run as SWATH, which the pinned Console deconvolutes alike ({AIF_AS_SWATH_RULE}); each input's header "
-            "type stays AIF in header_console_acquisition_type."
+            f"run natively as AIF under {AIF_NATIVE_RULE}. This unit policy replaces the former single-CE "
+            "AIF-as-SWATH mapping; a per-file person decision does not change its co-members' processing."
         )
         return result(
             "run",
-            console_acquisition_type="SWATH",
+            console_acquisition_type="AIF",
             ion_mode=polarity,
-            aif_run_as_swath={"collision_energies": listed, "rule": AIF_AS_SWATH_RULE},
+            aif_collision_energies=listed,
+            aif_native_run={"collision_energies": listed, "rule": AIF_NATIVE_RULE},
             **probe,
         )
     return result("run", console_acquisition_type=console, ion_mode=polarity)

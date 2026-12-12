@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import posixpath
 
 FIELD = "person_decided_acquisition_by_input"
 
@@ -17,7 +18,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def evidence(directory, proposals, base=None):
+def evidence(directory, proposals, base=None, *, selected=None):
     directory.mkdir(parents=True, exist_ok=True)
     question = copy.deepcopy(
         base
@@ -65,6 +66,24 @@ def evidence(directory, proposals, base=None):
         "channel": "conversation",
         "answer": "SYNTHETIC TEST ONLY: accept the listed per-input types; not a real person's answer.",
     }
+    chosen = set(proposals) if selected is None else set(selected)
+    answer["acquisition_acceptance"] = {
+        "schema": "msdial-person-acquisition-acceptance.v1",
+        "question_decision_id": old_id,
+        "key_basis": "path_relative_to_input_directory",
+        "mode": "all_shown"
+        if selected is None
+        else "selected_inputs"
+        if selected
+        else "none",
+        "accepted_by_input": {
+            posixpath.normpath(key.replace("\\", "/")).casefold(): dict(item)
+            for key, item in proposals.items()
+            if key in chosen
+        },
+    }
+    acceptance = answer["acquisition_acceptance"]
+    acceptance["mapping_sha256"] = digest(canonical(acceptance["accepted_by_input"]))
     answer_bytes = canonical(answer)
     ready = copy.deepcopy(question)
     ready.update(status="ready", needs_person=[])
