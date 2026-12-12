@@ -103,6 +103,16 @@ class PersonAcquisitionEarlyRefusalTests(unittest.TestCase):
         self.assert_held(manifest, [(files[0], "ion_mobility_out_of_scope"),
                                     (files[1], "vendor_companion_missing")])
 
+    def test_later_product_ion_only_filter_cannot_shrink_the_accepted_unit(self):
+        manifest, files = self.unit(["A.mzML", "B.mzML"])
+        manifest["raw_metadata_preflight"]["summary"]["per_file"][0]["has_ms1"] = False
+        self.assert_held(manifest, [(files[0], "acquisition_out_of_scope:product_ion_only")])
+
+    def test_later_polarity_filter_cannot_shrink_the_accepted_unit(self):
+        manifest, files = self.unit(["A.mzML", "B.mzML"])
+        manifest["raw_metadata_preflight"]["summary"]["per_file"][0]["polarity"] = "PolaritySwitching"
+        self.assert_held(manifest, [(files[0], "polarity_switching")])
+
     def test_an_uninspected_co_member_does_not_hide_the_early_refusal(self):
         manifest, files = self.unit(["A.mzML", "B.mzML"], mobility=(0,))
         manifest["raw_metadata_preflight"]["summary"]["per_file"].pop()

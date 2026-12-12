@@ -2074,6 +2074,23 @@ def _decide_disposition_from_headers(
         inferred = next((item for item in polarity_inferences if file_key(item["path"]) == file_key(path)), None)
         if inferred is not None:
             assignments[file_key(path)].update(polarity_source=POLARITY_SOURCE_FILE_NAME, polarity_token=inferred["token"])
+    # Later MS1/polarity filters must not shrink an explicitly accepted input mapping either.
+    assigned_keys = {relative_key(aif_input_key(item["path"], manifest.get("input_directory")))
+                     for item in assignments.values()}
+    lost_decisions = set(person_decisions) - assigned_keys
+    if lost_decisions:
+        for path in candidates:
+            key = relative_key(aif_input_key(path, manifest.get("input_directory")))
+            if key not in lost_decisions:
+                continue
+            exclusion = next((item for item in excluded if file_key(item["path"]) == file_key(path)), {})
+            person_refused.append({**exclusion, "path": path, "input_key": key,
+                                   "reason": "person_acquisition_input_excluded",
+                                   "exclusion_reason": exclusion.get("reason", "input_not_assigned")})
+        assignments.clear()
+        reasons.append("person_acquisition_decision_refused")
+        detail.append("An approved acquisition input did not survive the run filters; review and replan the complete unit.")
+        return result("skip", hold=True)
     # Both ordinary inputs and a polarity-split child's scan selection retain the same person evidence.
     for assigned in assignments.values():
         if assigned["basis"] == PERSON_BASIS:
