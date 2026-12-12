@@ -740,10 +740,10 @@ def _manifest(
 
 
 def _record_legacy_aif_as_swath(manifest: Path, energies: list[float]) -> dict:
-    """An explicit historical disposition, not an output of today's native-AIF policy."""
+    """An explicit historical disposition, independent of the current classifier."""
     def rewrite(current: dict) -> None:
         disposition = current["campaign_disposition"]
-        for field in ("aif_native_run", "aif_processing_policy", "aif_collision_energies", "multi_energy_aif_console"):
+        for field in ("aif_collision_energies", "multi_energy_aif_console"):
             disposition.pop(field, None)
         disposition.update(
             console_acquisition_type="SWATH",
@@ -829,12 +829,12 @@ class DispositionMatrixTests(unittest.TestCase):
     def test_a_header_with_ms2_decides_over_the_declaration_at_any_confidence(self) -> None:
         # Rule 1 of 2026-10-06. The extractor's confidence is a constant per branch: 0.75 for every DDA read
         # without an isolation width (MTBLS1572's DDA files under the Catalog's keyword "DIA"), 0.6 here for DIA.
-        # All-ion headers stay AIF under the unit policy of 2026-12-12, even at one collision energy.
+        # One-energy all-ion headers run as SWATH under the 2026-10-07 rule.
         cases = [
             ("DIA", "DDA", 0.75, {}, "DDA"),
             ("DDA", "DIA", 0.6, {}, "SWATH"),
-            ("DDA", "DIA", 0.5, {"targets": []}, "AIF"),
-            ("SWATH", "AIF", 0.3, {"targets": []}, "AIF"),
+            ("DDA", "DIA", 0.5, {"targets": []}, "SWATH"),
+            ("SWATH", "AIF", 0.3, {"targets": []}, "SWATH"),
         ]
         for declared, header, confidence, options, console in cases:
             with self.subTest(declared=declared, header=header):
@@ -847,18 +847,17 @@ class DispositionMatrixTests(unittest.TestCase):
                 self.assertEqual(("run", console), (disposition["disposition"], disposition["console_acquisition_type"]))
                 self.assertTrue(
                     all(
-                        item["basis"].startswith("header")
+                        item["basis"].startswith("header") or item["basis"] == preflight.AIF_AS_SWATH_BASIS
                         for item in disposition["assignments"].values()
                     )
                 )
                 self.assertIn("acquisition_header_overrides_declaration", disposition["warnings"])
                 self.assertNotIn("acquisition_header_disagrees_low_confidence", disposition["warnings"])
                 self.assertEqual(2, len(disposition["declared_vs_header"]))
-                if console == "AIF":
-                    self.assertNotIn("aif_run_as_swath", disposition)
+                if header == "AIF" or (header == "DIA" and not options.get("targets", [1])):
                     self.assertEqual(
-                        {preflight.AIF_NATIVE_RULE},
-                        {item["processing_basis"] for item in disposition["assignments"].values()},
+                        {preflight.AIF_AS_SWATH_BASIS},
+                        {item["basis"] for item in disposition["assignments"].values()},
                     )
                 entry = disposition["declared_vs_header"][0]
                 self.assertEqual(
@@ -2001,7 +2000,7 @@ class LegacyDispositionGateTests(_Scratch):
         # recorded is no evidence of all-ion acquisition; the decided type binds the row, not that reading.
         verdicts = {"a.mzML": {"method": "DIA", "confidence": 0.82, "targets": []}}
         manifest, files = self.campaign(verdicts, acquisition="DIA")
-        # Preserve a historical single-CE SWATH run; today's preflight instead produces native AIF.
+        # Preserve an explicit historical single-CE SWATH record.
         disposition = _record_legacy_aif_as_swath(manifest, [30.0])["campaign_disposition"]
         self.assertEqual("SWATH", disposition["console_acquisition_type"])
         self.assertEqual({"collision_energies": [30.0], "rule": "single_ce_aif_as_swath_2026_10_07"},
@@ -2982,28 +2981,27 @@ def _waters_record(path: str, energies: list[float], *, reference_level: str | N
     return record
 
 
-class AifNativePolicyTests(_Scratch):
-    """AIF stays AIF; multiple energies still require a capable Console. Historical mappings remain readable."""
+class AifAsSwathTests(_Scratch):
+    """One-energy AIF runs as SWATH; multiple energies still require a capable Console."""
 
-    RULE = preflight.AIF_NATIVE_RULE
+    RULE = preflight.AIF_AS_SWATH_RULE
 
     def decide(self, records, **options):
         return decide_disposition(_manifest(records, **options))
 
-    def test_one_energy_over_every_input_runs_as_native_aif_and_is_recorded(self) -> None:
+    def test_one_energy_over_every_input_runs_as_swath_and_is_recorded(self) -> None:
         # ST004304: 59 mzML, each AIF at 35 eV. Rounded to 0.1 eV, 35.04 is 35.0.
         disposition = self.decide(
             [_header("a.mzML", "AIF", targets=[], energies=[35.0]), _header("b.mzML", "AIF", targets=[], energies=[35.04])]
         )
 
-        self.assertEqual(("run", "AIF"), (disposition["disposition"], disposition["console_acquisition_type"]))
-        self.assertEqual({"collision_energies": [35.0], "rule": self.RULE}, disposition["aif_native_run"])
+        self.assertEqual(("run", "SWATH"), (disposition["disposition"], disposition["console_acquisition_type"]))
+        self.assertEqual({"collision_energies": [35.0], "rule": self.RULE}, disposition["aif_run_as_swath"])
         self.assertEqual(
-            {("AIF", "header", self.RULE)},
-            {(item["console_acquisition_type"], item["basis"], item["processing_basis"])
+            {("SWATH", preflight.AIF_AS_SWATH_BASIS)},
+            {(item["console_acquisition_type"], item["basis"])
              for item in disposition["assignments"].values()},
         )
-        self.assertNotIn("aif_run_as_swath", disposition)
         self.assertNotIn("hold", disposition)
 
     def test_more_than_one_energy_holds_the_unit(self) -> None:
@@ -3051,9 +3049,8 @@ class AifNativePolicyTests(_Scratch):
         self.assertEqual("", entry["ms2_collision_energies_unresolved"])
         self.assertEqual(["3"], entry["reference_functions"])
         disposition = decide_disposition(_manifest([_waters_record("w.raw", [30.0])]))
-        self.assertEqual("AIF", disposition["console_acquisition_type"])
-        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_native_run"])
-        self.assertNotIn("aif_run_as_swath", disposition)
+        self.assertEqual("SWATH", disposition["console_acquisition_type"])
+        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_run_as_swath"])
 
     def test_a_reference_function_with_an_ms_level_leaves_the_energies_unresolved_and_holds(self) -> None:
         record = _waters_record("w.raw", [6.0, 30.0], reference_level="2")
@@ -3106,29 +3103,27 @@ class AifNativePolicyTests(_Scratch):
         self.assertTrue(any("records no aif_run_as_swath" in item for item in refused["blockers"]), refused["blockers"])
         self.assertTrue(any("(header gives AIF, run as SWATH)" in item for item in refused["blockers"]), refused["blockers"])
 
-    def test_the_gate_runs_current_single_ce_aif_as_aif_not_swath_or_dda(self) -> None:
+    def test_the_gate_runs_current_single_ce_aif_as_swath_not_aif_or_dda(self) -> None:
         verdicts = {name: {"method": "AIF", "targets": [], "energies": [30.0]} for name in ("a.mzML", "b.mzML")}
         manifest, files, result = self.campaign(verdicts, acquisition="AIF")
         disposition = result["campaign_disposition"]
-        self.assertEqual("AIF", disposition["console_acquisition_type"])
-        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_native_run"])
-        self.assertNotIn("aif_run_as_swath", disposition)
-        allowed = self.gate(manifest, files, "AIF")
+        self.assertEqual("SWATH", disposition["console_acquisition_type"])
+        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_run_as_swath"])
+        allowed = self.gate(manifest, files, "SWATH")
         self.assertTrue(allowed["allowed"], allowed["blockers"])
-        for kind in ("SWATH", "DDA"):
+        for kind in ("AIF", "DDA"):
             with self.subTest(kind=kind):
                 self.assertFalse(self.gate(manifest, files, kind)["allowed"])
 
-    def test_reclassifying_a_historical_swath_disposition_restores_native_aif(self) -> None:
+    def test_reclassifying_a_historical_swath_disposition_keeps_swath(self) -> None:
         verdicts = {"a.mzML": {"method": "AIF", "targets": [], "energies": [30.0]}}
         manifest, files, _result = self.campaign(verdicts, acquisition="AIF")
         _record_legacy_aif_as_swath(manifest, [30.0])
         disposition = classify_preflight(manifest)
-        self.assertEqual("AIF", disposition["console_acquisition_type"])
-        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_native_run"])
-        self.assertNotIn("aif_run_as_swath", disposition)
-        self.assertTrue(self.gate(manifest, files, "AIF")["allowed"])
-        self.assertFalse(self.gate(manifest, files, "SWATH")["allowed"])
+        self.assertEqual("SWATH", disposition["console_acquisition_type"])
+        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_run_as_swath"])
+        self.assertTrue(self.gate(manifest, files, "SWATH")["allowed"])
+        self.assertFalse(self.gate(manifest, files, "AIF")["allowed"])
 
     def test_outside_a_campaign_an_aif_header_still_refuses_swath(self) -> None:
         manifest, stub, files = _unit(self.root / "unit", ["a.mzML"], acquisition="AIF")
@@ -3188,9 +3183,8 @@ class AifNativePolicyTests(_Scratch):
         disposition = classify_preflight(manifest)
         entries = read_manifest(manifest)["raw_metadata_preflight"]["summary"]["per_file"]
 
-        self.assertEqual(("run", "AIF"), (disposition["disposition"], disposition["console_acquisition_type"]))
-        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_native_run"])
-        self.assertNotIn("aif_run_as_swath", disposition)
+        self.assertEqual(("run", "SWATH"), (disposition["disposition"], disposition["console_acquisition_type"]))
+        self.assertEqual({"collision_energies": [30.0], "rule": self.RULE}, disposition["aif_run_as_swath"])
         self.assertEqual([[30.0], [30.0]], [entry["ms2_collision_energies"] for entry in entries])
         self.assertEqual({"preflight_output"}, {entry["ms2_collision_energies_read_from"] for entry in entries})
 

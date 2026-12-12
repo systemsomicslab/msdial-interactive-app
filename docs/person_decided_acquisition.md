@@ -28,11 +28,14 @@ Keys are paths relative to `input_directory`, case-insensitive, never basenames.
 unchanged; the disposition and per-file record retain the decision and `acquisition_type`, and the
 input lineage must match the exact kept archive member. One question code scopes the answer;
 duplicate acquisition questions are refused. Polarity-split inputs retain the same evidence. The
-CSV carries the decided Console type. All newly prepared AIF-acquired units run as AIF (author decision
-2026-12-12, `aif_native_processing_2026_12_12`), single or mixed CE, for header and person-answer bases
-alike. Historical single-CE AIF-to-SWATH records remain readable. DDA/SWATH are not reclassified by CE
-count. Multi-energy capability/energy checks
-still apply, recorded separately as `console_processing_basis`.
+CSV carries the processing Console type. One distinct MS2 collision energy across run inputs keeps
+the existing `single_ce_aif_as_swath_2026_10_07` rule: both header-typed and person-decided AIF run as
+SWATH, with `Amplitude cut off: 0`. A person's acquisition remains AIF in the decision and its basis
+remains `person_answer`; `console_processing_basis` is `aif_single_ce_as_swath`. Header co-members
+keep their baseline mapping. More than one CE, including mixed single/multi-CE files, retains #825,
+per-file CE sets and the unchanged `aif_ms2dec_amplitude_cutoff_v1` rule (default factor 0.5).
+DDA/SWATH are not reclassified by CE count. The native-AIF proposal is withdrawn; its attribution
+to a later author decision was incorrect.
 
 The campaign ACQ-1 gate checks the exact per-file and binding-disposition evidence and reports this
 exception as WARN, never PASS. Development approval is not a runtime person answer.

@@ -2,7 +2,7 @@
 
 The hold of 2026-10-07 was "until the patched Console". Where the configured Console's assembly carries #825's
 multi-energy AIF processing, a unit whose AIF inputs record more than one MS2 collision energy runs as AIF; without
-it the hold stands. Under the unit policy of 2026-12-12 single-energy AIF also stays AIF, never DDA or SWATH.
+it the hold stands. Single-energy AIF runs as SWATH under the 2026-10-07 rule, for either acquisition basis.
 AIF with an unrecorded energy is held, whatever the Console.
 
 Inputs whose energy sets differ run as AIF with #825 too, on record (user decision, 2026-10-08, Interactive 0.5.36):
@@ -27,7 +27,8 @@ from test_raw_metadata_preflight import _APPROVAL, _Extractor, _PinnedExtractor,
 from msdial_app import person_acquisition as person, workflow
 from msdial_app.materials_methods import _methods_text, multi_energy_aif_evidence, supplementary_rows
 from msdial_app.raw_metadata_preflight import (
-    AIF_NATIVE_RULE,
+    AIF_AS_SWATH_BASIS,
+    AIF_AS_SWATH_RULE,
     AIF_CE_BY_INPUT_KEY,
     AIF_CE_DIFFERS_HOLD,
     AIF_CE_SETS_DIFFER_RECORDED,
@@ -211,19 +212,18 @@ class DispositionTests(_NoConfiguredConsole):
                 else:
                     self.assertEqual(console["probe"], held["multi_energy_aif_console"]["probe"])
 
-    def test_single_energy_aif_stays_native_aif_whatever_the_console(self) -> None:
+    def test_single_energy_aif_runs_as_swath_whatever_the_console(self) -> None:
         records = [_header("a.mzML", "AIF", targets=[], energies=[35.0])]
         for console in (multi_energy_aif_console(self.with_825), multi_energy_aif_console(self.without_825), None):
             with self.subTest(console=(console or {}).get("probe")):
                 disposition = self.decide(records, console)
-                self.assertEqual(("run", "AIF"), (disposition["disposition"], disposition["console_acquisition_type"]))
-                self.assertEqual({"collision_energies": [35.0], "rule": AIF_NATIVE_RULE}, disposition["aif_native_run"])
+                self.assertEqual(("run", "SWATH"), (disposition["disposition"], disposition["console_acquisition_type"]))
+                self.assertEqual({"collision_energies": [35.0], "rule": AIF_AS_SWATH_RULE}, disposition["aif_run_as_swath"])
                 self.assertEqual(
-                    {("AIF", "header", AIF_NATIVE_RULE)},
-                    {(item["console_acquisition_type"], item["basis"], item["processing_basis"])
+                    {("SWATH", AIF_AS_SWATH_BASIS)},
+                    {(item["console_acquisition_type"], item["basis"])
                      for item in disposition["assignments"].values()},
                 )
-                self.assertNotIn("aif_run_as_swath", disposition)
                 self.assertNotIn("aif_multi_ce_run", disposition)
 
     def test_person_aif_does_not_reclassify_header_aif_co_members(self) -> None:
@@ -245,7 +245,8 @@ class DispositionTests(_NoConfiguredConsole):
                 headers_before = copy.deepcopy(manifest["raw_metadata_preflight"])
                 baseline = decide_disposition(manifest, multi_energy_aif_console=console)
                 co_member = file_key(str(files[1]))
-                self.assertEqual(("run", "AIF"), (baseline["disposition"], baseline["console_acquisition_type"]))
+                baseline_mode = "AIF" if len(header_energies) > 1 else "SWATH"
+                self.assertEqual(("run", baseline_mode), (baseline["disposition"], baseline["console_acquisition_type"]))
                 self.assertEqual({co_member}, set(baseline["assignments"]))
                 proposals = {"a.mzML": {"member_path": "a.mzML", "acquisition_type": "AIF"}}
                 triage, digest = evidence(root / "triage", proposals)
@@ -260,19 +261,42 @@ class DispositionTests(_NoConfiguredConsole):
                     "rows": [{"path": str(item), "triage_member_path": item.name} for item in files],
                 }
                 decided = decide_disposition(manifest, multi_energy_aif_console=console)
-                self.assertEqual(("run", "AIF"), (decided["disposition"], decided["console_acquisition_type"]))
+                mode = "SWATH" if name == "single_ce" else "AIF"
+                self.assertEqual(("run", mode), (decided["disposition"], decided["console_acquisition_type"]))
                 self.assertEqual({file_key(str(item)) for item in files}, set(decided["assignments"]))
-                self.assertEqual("AIF", decided["assignments"][co_member]["console_acquisition_type"])
+                self.assertEqual(mode, decided["assignments"][co_member]["console_acquisition_type"])
                 self.assertEqual(person.BASIS, decided["assignments"][file_key(str(files[0]))]["basis"])
                 if name != "person_multi_header_single_ce":
                     self.assertEqual(baseline["assignments"][co_member], decided["assignments"][co_member])
-                for disposition in (baseline, decided):
-                    self.assertNotIn("aif_run_as_swath", disposition)
-                    self.assertEqual({"AIF"}, {item["console_acquisition_type"]
-                                              for item in disposition["assignments"].values()})
-                field = "aif_native_run" if name == "single_ce" else "aif_multi_ce_run"
+                # Adding a new energy legitimately changes the unit's CE union and takes #825.
+                field = "aif_run_as_swath" if name == "single_ce" else "aif_multi_ce_run"
                 self.assertIn(field, decided)
                 self.assertEqual(headers_before, manifest["raw_metadata_preflight"])
+                # With the same files/CEs, header typing and a person's AIF typing choose the same unit path.
+                all_header = copy.deepcopy(manifest)
+                all_header["project"]["repository_metadata"] = {}
+                all_header["raw_metadata_preflight"] = _manifest([
+                    _header(str(files[0]), "AIF", targets=[], energies=person_energies),
+                    _header(str(files[1]), "AIF", targets=[], energies=header_energies),
+                ], declared={"acquisition_mode": "AIF"})["raw_metadata_preflight"]
+                header_baseline = decide_disposition(all_header, multi_energy_aif_console=console)
+                self.assertEqual(mode, header_baseline["console_acquisition_type"])
+                self.assertEqual(header_baseline["assignments"][co_member], decided["assignments"][co_member])
+                person_assignment = decided["assignments"][file_key(str(files[0]))]
+                self.assertEqual(AIF_AS_SWATH_BASIS if mode == "SWATH" else AIF_MULTI_CE_BASIS,
+                                 person_assignment["processing_basis"])
+                template = root / "template.txt"
+                template.write_text("Amplitude cut off: 999\n", encoding="utf-8")
+                state = {"project_type": "lcms", "target_omics": "Metabolomics", "template_path": str(template),
+                         "minimum_peak_height": 554000, "files": [
+                             {"file_path": item["path"], "acquisition_type": item["console_acquisition_type"]}
+                             for item in decided["assignments"].values()]}
+                workflow._write_method(root / "method.txt", state)
+                cutoff = state["ms2_deconvolution_amplitude_cutoff"]
+                expected = 0 if mode == "SWATH" else 277000
+                self.assertEqual((expected, 0.5, "aif_ms2dec_amplitude_cutoff_v1"),
+                                 (cutoff["value"], cutoff["factor"], cutoff["rule_id"]))
+                self.assertIn(f"Amplitude cut off: {expected}", (root / "method.txt").read_text())
 
     def test_an_unrecorded_energy_is_held_with_825_too(self) -> None:
         for records in (
@@ -359,15 +383,14 @@ class DispositionTests(_NoConfiguredConsole):
                     self.assertNotIn(AIF_CE_SETS_DIFFER_RECORDED, before["warnings"])
                     self.assertEqual(listed, before["aif_collision_energies"])
 
-    def test_one_shared_energy_stays_aif_without_a_per_input_energy_map(self) -> None:
+    def test_one_shared_energy_runs_as_swath_without_a_per_input_energy_map(self) -> None:
         shared = [_header("a.mzML", "AIF", targets=[], energies=[20.0]),
                   _header("b.mzML", "AIF", targets=[], energies=[20.04])]
-        native = self.decide(shared, multi_energy_aif_console(self.with_825))
-        self.assertEqual(("run", "AIF"), (native["disposition"], native["console_acquisition_type"]))
-        self.assertEqual({"collision_energies": [20.0], "rule": AIF_NATIVE_RULE}, native["aif_native_run"])
-        self.assertNotIn(AIF_CE_SETS_DIFFER_RECORDED, native["warnings"])
-        self.assertNotIn("aif_collision_energies_by_input", native)
-        self.assertNotIn("aif_run_as_swath", native)
+        mapped = self.decide(shared, multi_energy_aif_console(self.with_825))
+        self.assertEqual(("run", "SWATH"), (mapped["disposition"], mapped["console_acquisition_type"]))
+        self.assertEqual({"collision_energies": [20.0], "rule": AIF_AS_SWATH_RULE}, mapped["aif_run_as_swath"])
+        self.assertNotIn(AIF_CE_SETS_DIFFER_RECORDED, mapped["warnings"])
+        self.assertNotIn("aif_collision_energies_by_input", mapped)
 
     def test_an_unrecorded_energy_holds_a_unit_whose_other_inputs_differ(self) -> None:
         # Answer 3 of 2026-10-08: an input with no recorded energy holds the unit, raw data kept.

@@ -9506,10 +9506,12 @@ def _aif_run_as_swath_files(manifest: dict[str, Any]) -> tuple[set[str], list[st
 
     An input may when the applied campaign disposition records aif_run_as_swath under the rule of 2026-10-07
     (raw_metadata_preflight.AIF_AS_SWATH_RULE) with one collision energy, and its per-file record runs it as
-    SWATH on that basis (console_acquisition_basis aif_single_ce_as_swath). One whose record claims that basis
+    SWATH on that basis (console_acquisition_basis aif_single_ce_as_swath, or person_answer with that
+    console_processing_basis). One whose record claims that basis
     under a disposition that records no such rule is returned second, to be refused.
     """
     from .raw_metadata_preflight import AIF_AS_SWATH_BASIS, AIF_AS_SWATH_RULE
+    from .person_acquisition import BASIS as PERSON_BASIS
 
     applied = _applied_disposition(manifest)
     record = applied.get("aif_run_as_swath") if isinstance(applied.get("aif_run_as_swath"), dict) else {}
@@ -9525,7 +9527,9 @@ def _aif_run_as_swath_files(manifest: dict[str, Any]) -> tuple[set[str], list[st
     claimed: list[str] = []
     for item in summary.get("per_file") or []:
         path_text = str(item.get("file") or "").strip() if isinstance(item, dict) else ""
-        if not path_text or str(item.get("console_acquisition_basis") or "") != AIF_AS_SWATH_BASIS:
+        basis = str(item.get("console_acquisition_basis") or "") if isinstance(item, dict) else ""
+        person_mapped = basis == PERSON_BASIS and item.get("console_processing_basis") == AIF_AS_SWATH_BASIS
+        if not path_text or (basis != AIF_AS_SWATH_BASIS and not person_mapped):
             continue
         if recorded and str(item.get("console_acquisition_type") or "") == "SWATH":
             accepted.add(_file_key(path_text))

@@ -232,7 +232,7 @@ class PersonAcquisitionTests(unittest.TestCase):
             first, person.resolve_triage_request(triage, digest, self.directory)
         )
 
-    def test_swath_and_aif_decisions_keep_the_explicit_type(self):
+    def test_swath_and_aif_decisions_keep_the_acquisition_evidence_separate_from_processing(self):
         self.manifest["input_candidates"] = [str(self.files[0])]
         self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata(
             [_header(str(self.files[0]), "Unknown")]
@@ -249,10 +249,11 @@ class PersonAcquisitionTests(unittest.TestCase):
                 ]
                 curated.update(triage_sha256=digest, **{person.REQUEST_FIELD: request})
                 result = self.decide()
-                self.assertEqual(kind, result["console_acquisition_type"], result)
+                self.assertEqual("SWATH", result["console_acquisition_type"], result)
                 self.assertEqual(
                     person.BASIS, next(iter(result["assignments"].values()))["basis"]
                 )
+                self.assertEqual(kind, next(iter(result[person.RESULT_FIELD]["by_input"].values()))["acquisition_type"])
 
     def test_csv_carries_the_person_decided_type(self):
         from msdial_app.repository_analysis_rows import (
@@ -270,6 +271,38 @@ class PersonAcquisitionTests(unittest.TestCase):
         with path.open(encoding="utf-8-sig", newline="") as handle:
             rows = list(csv.DictReader(handle))
         self.assertEqual(["DDA", "DDA"], [r["acquisition_type"] for r in rows])
+
+    def test_person_aif_mapping_survives_apply_csv_and_execution_rule_check(self):
+        from msdial_app.repository_analysis_rows import build_repository_analysis_rows
+        from msdial_app.repository_reanalysis import _aif_run_as_swath_files
+        from msdial_app.raw_metadata_preflight import AIF_AS_SWATH_BASIS
+
+        proposals = {"a.mzml": {"member_path": "FILES/A.mzML", "acquisition_type": "AIF"}}
+        triage, digest = evidence(self.directory, proposals)
+        request = person.resolve_triage_request(triage, digest, self.directory)
+        curated = self.manifest["project"]["repository_metadata"]["curated_selection"]
+        curated.update(triage_sha256=digest, **{person.REQUEST_FIELD: request})
+        self.manifest["raw_metadata_preflight"]["summary"] = _summarize_raw_metadata([
+            _header(str(path), "Unknown" if index == 0 else "AIF", energies=[20.0])
+            for index, path in enumerate(self.files)])
+        result = self.decide()
+        _apply_disposition(self.manifest, result, result["assignments"])
+        self.manifest["campaign_disposition"] = {**result, "applied": True}
+        entries = self.manifest["raw_metadata_preflight"]["summary"]["per_file"]
+        self.assertEqual(("Unknown", person.BASIS, AIF_AS_SWATH_BASIS, "SWATH", "AIF"),
+                         (entries[0]["acquisition_mode"], entries[0]["console_acquisition_basis"],
+                          entries[0]["console_processing_basis"], entries[0]["console_acquisition_type"],
+                          entries[0]["person_acquisition_decision"]["acquisition_type"]))
+        built = build_repository_analysis_rows(self.manifest)
+        self.assertFalse(built.get("failures"), built)
+        self.assertEqual(["SWATH", "SWATH"], [row["acquisition_type"] for row in built["rows"]])
+        accepted, claimed = _aif_run_as_swath_files(self.manifest)
+        self.assertEqual({file_key(str(path)) for path in self.files}, accepted)
+        self.assertEqual([], claimed)
+        self.manifest["campaign_disposition"].pop("aif_run_as_swath")
+        accepted, claimed = _aif_run_as_swath_files(self.manifest)
+        self.assertFalse(accepted)
+        self.assertEqual({file_key(str(path)) for path in self.files}, set(claimed))
 
     def test_approved_plan_must_freeze_the_exact_resolved_request(self):
         from test_curated_selection import MEMBERS, _handoff, _triage
