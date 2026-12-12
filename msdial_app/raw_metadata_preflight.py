@@ -2075,8 +2075,8 @@ def _decide_disposition_from_headers(
         if inferred is not None:
             assignments[file_key(path)].update(polarity_source=POLARITY_SOURCE_FILE_NAME, polarity_token=inferred["token"])
     # Later MS1/polarity filters must not shrink an explicitly accepted input mapping either.
-    assigned_keys = {relative_key(aif_input_key(item["path"], manifest.get("input_directory")))
-                     for item in assignments.values()}
+    assigned_keys = ({relative_key(aif_input_key(item["path"], manifest.get("input_directory")))
+                      for item in assignments.values()} if person_decisions else set())
     lost_decisions = set(person_decisions) - assigned_keys
     if lost_decisions:
         for path in candidates:
