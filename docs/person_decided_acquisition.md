@@ -9,6 +9,8 @@ The person makes one decision per unit: accept the complete displayed file/type 
 The answer command requires its exact question hash and `--accept-unit` (or `--reject-all-shown`), and
 records `acquisition_acceptance` including the mapping SHA-256. Free text alone is not consent. A
 ready revision must equal the accepted mapping exactly; partial acceptance needs a new question.
+Newer acquisition answers for that unit supersede old consent. An old accepted reference cannot
+override a later rejection; unrelated answers about other units do not invalidate the decision.
 
 Interactive recomputes the request against the original decision-record directory and requires exact
 equality with the frozen campaign selection. The request records a stable log prefix through that

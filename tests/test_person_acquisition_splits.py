@@ -12,8 +12,8 @@ from msdial_app.curated_selection import curated_block
 from msdial_app.raw_metadata_preflight import decide_disposition, file_key
 from msdial_app.repository_reanalysis import (
     _apply_disposition,
-    _summarize_raw_metadata,
     _subset_split_curated_selection,
+    _summarize_raw_metadata,
     read_manifest,
     split_unit_by_acquisition,
     update_manifest,

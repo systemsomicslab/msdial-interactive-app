@@ -1793,6 +1793,23 @@ def _decide_disposition_from_headers(
             readable.append((path, entry))
         else:
             unreadable.append((path, entry))
+    # Early exclusions never enter person_decision's readable/unreadable checks.
+    if person_decisions:
+        for item in excluded:
+            try:
+                key = relative_key(aif_input_key(item["path"], manifest.get("input_directory")))
+            except ValueError:
+                # The request-scope check below refuses invalid candidate keys.
+                continue
+            if key in person_decisions:
+                person_refused.append({
+                    **item, "input_key": key, "reason": "person_acquisition_input_excluded",
+                    "exclusion_reason": item["reason"],
+                })
+        if person_refused:
+            reasons.append("person_acquisition_decision_refused")
+            detail.append("An approved acquisition input was excluded before decision; review and replan the complete unit.")
+            return result("skip", hold=True)
     if missing or uninspected:
         # Only an input that was read and failed is excluded on its own. One that is gone, or that this
         # preflight never read - a partial download, candidates that changed after it - would shrink the run

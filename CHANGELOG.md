@@ -15,6 +15,8 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
   be overridden. A refused decision holds the whole unit; split children retain only their admitted
   decisions without rewriting raw-header MS2 evidence. Structured whole-unit acceptance binds the
   displayed file/type mapping and its hash; free text alone cannot authorize a revised mapping.
+  Newer acquisition answers supersede old consent. Early exclusions of an accepted input (including
+  mobility, missing vendor companions and conversion requirements) hold the complete unit as well.
 - New AIF-acquired units run natively as AIF for single-CE and mixed-CE inputs, for header and
   person-answer bases alike (author decision 2026-12-12). Existing multi-energy Console checks and
   historical AIF-to-SWATH dispositions remain supported; DDA/SWATH are not reclassified by CE count.

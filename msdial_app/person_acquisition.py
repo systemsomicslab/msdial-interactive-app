@@ -335,6 +335,20 @@ def resolve_triage_request(
             raise ValueError(
                 f"{key}: the answer is not about an ancestor of this unit's triage"
             )
+        # A newer answer to this unit supersedes old consent, even if the agent keeps
+        # an old accepted mapping in a later revision. Other units' answers are unrelated.
+        for later in entries[index + 1 :]:
+            later_question = payloads.get(later.get("decision_id"))
+            if (
+                later.get("kind") == "person_answer"
+                and later.get("question_code") == QUESTION_CODE
+                and isinstance(later_question, dict)
+                and later_question.get("unit_id") == triage.get("unit_id")
+                and later_question.get("accession") == triage.get("accession")
+            ):
+                raise ValueError(
+                    f"{key}: a newer acquisition answer supersedes the cited unit acceptance"
+                )
         proposals = question_proposals(question_payload)
         proposed = proposals.get(key)
         if (
