@@ -7117,6 +7117,18 @@ def _apply_disposition(
         # header_console_acquisition_type.
         entry["console_acquisition_type"] = assigned["console_acquisition_type"] if assigned else None
         entry["console_acquisition_basis"] = assigned["basis"] if assigned else ""
+        entry.pop("person_acquisition_decision", None)
+        entry.pop("acquisition_type", None)
+        entry.pop("console_processing_basis", None)
+        if assigned and assigned.get("person_acquisition_decision"):
+            entry["person_acquisition_decision"] = dict(assigned["person_acquisition_decision"])
+            entry["acquisition_type"] = assigned["console_acquisition_type"]
+            # Match _entry_flag's bool-first fallback without rewriting the header evidence.
+            entry["person_acquisition_decision"]["ms2_evidence"] = (
+                "has_ms2" if isinstance(entry.get("has_ms2"), bool) else "ms_levels"
+            )
+        if assigned and assigned.get("processing_basis"):
+            entry["console_processing_basis"] = assigned["processing_basis"]
     if kind == "run":
         project = project_from_dict(current["project"])
         project.acquisition_mode = str(disposition["console_acquisition_type"])
@@ -8704,6 +8716,54 @@ def split_unit_by_acquisition(manifest_path: Path, confirmed: bool = False) -> d
         return _split_unit_locked(Path(manifest_path))
 
 
+def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: dict[str, str]) -> None:
+    """Keep a split child's admitted members and request, preserving the source triage/evidence hashes."""
+    from .curated_selection import _admitted_by_member, curated_block, member_for
+    from .person_acquisition import REQUEST_FIELD, relative_key, request_for_members
+    from .raw_metadata_preflight import aif_input_key
+
+    block = curated_block(part_manifest)
+    if block is None:
+        return
+    admitted = _admitted_by_member(block)
+    data_root = str(part_manifest.get("input_directory") or "")
+    lineage = {
+        _file_key(str(row.get("path") or "")): row
+        for row in (part_manifest.get("input_lineage") or {}).get("rows") or []
+        if isinstance(row, dict)
+    }
+    members: set[str] = set()
+    for path in part_manifest["input_candidates"]:
+        key = _file_key(path)
+        sources = (str((lineage.get(key) or {}).get("triage_member_path") or ""), stands_for.get(key, ""), path)
+        for source in sources:
+            member = member_for(source, data_root, admitted) if source else ""
+            if member:
+                members.add(member)
+                break
+    for field in ("rows_kept", "added_members_admitted"):
+        block[field] = [
+            row for row in block.get(field) or []
+            if isinstance(row, dict) and row.get("member_path") and relative_key(row["member_path"]) in members
+        ]
+        block[field + "_count"] = len(block[field])
+    project = part_manifest["project"]
+    block["analysis_unit_key"] = project["analysis_unit_id"]
+    block["applied_technical"] = {
+        **(block.get("applied_technical") or {}),
+        "acquisition_mode": project["acquisition_mode"],
+        "ion_mode": project["ion_mode"],
+    }
+    request = request_for_members(block.get(REQUEST_FIELD), list(members))
+    if request is not None:
+        input_keys = {relative_key(aif_input_key(path, data_root)) for path in part_manifest["input_candidates"]}
+        request["by_input"] = {key: value for key, value in request["by_input"].items() if relative_key(key) in input_keys}
+    if request and request["by_input"]:
+        block[REQUEST_FIELD] = request
+    else:
+        block.pop(REQUEST_FIELD, None)
+
+
 def _split_unit_locked(manifest_path: Path) -> dict[str, Any]:
     plan = plan_acquisition_split(manifest_path)
     if plan["already_split"] or plan["blockers"]:
@@ -8918,6 +8978,7 @@ def _split_unit_locked(manifest_path: Path) -> dict[str, Any]:
                 ],
                 "inherited_from": str(manifest_path),
             }
+        _subset_split_curated_selection(part_manifest, stands_for)
         # Which declared raw file an input is, where the lease inferred it (the user's decision of 2026-10-06:
         # always left on record), as the lease's own manifest says it, for this part's inputs and rows only
         # (_part_name_pairings): a part with no inferred pairing of its own carries no warning for it.
@@ -9502,7 +9563,8 @@ def _multi_energy_aif_blockers(manifest: dict[str, Any], console_path: str) -> l
     claimed = [
         Path(str(item.get("file") or "")).name
         for item in summary.get("per_file") or []
-        if isinstance(item, dict) and str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+        if isinstance(item, dict) and (str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+                                      or item.get("console_processing_basis") == AIF_MULTI_CE_BASIS)
     ]
     if not recorded:
         if not claimed:
@@ -9549,7 +9611,8 @@ def _multi_energy_aif_blockers(manifest: dict[str, Any], console_path: str) -> l
         key_of(item)
         for item in summary.get("per_file") or []
         if isinstance(item, dict)
-        and str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+        and (str(item.get("console_acquisition_basis") or "") == AIF_MULTI_CE_BASIS
+             or item.get("console_processing_basis") == AIF_MULTI_CE_BASIS)
         and energy_set(item.get("ms2_collision_energies")) != recorded_for(key_of(item))
     ]
     if len(expected) < 2 or mismatched:

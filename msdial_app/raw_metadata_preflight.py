@@ -653,6 +653,7 @@ def header_console_acquisition_type(method: str, isolation_targets: Any) -> tupl
 # held as before (AIF_MULTI_CE_HOLD).
 AIF_AS_SWATH_RULE = "single_ce_aif_as_swath_2026_10_07"
 AIF_AS_SWATH_BASIS = "aif_single_ce_as_swath"
+AIF_NATIVE_RULE = "aif_native_processing_2026_12_12"
 AIF_MULTI_CE_HOLD = "aif_multi_ce_awaiting_console"
 AIF_CE_UNRECORDED_HOLD = "aif_collision_energy_unrecorded"
 AIF_MULTI_CE_RULE = "multi_ce_aif_with_console_825"
@@ -1451,12 +1452,10 @@ def _decide_disposition_from_headers(
     acquisition is unresolved, is skipped as acquisition_unresolved, not excluded, where every other input is
     out of scope only for want of a runnable MS2 input beside it (MS1-only inputs).
 
-    AIF AS SWATH (user decision, 2026-10-07; AIF_AS_SWATH_RULE). A unit that would run as AIF counts the distinct
-    MS2 collision energies (ms2_collision_energies, 0.1 eV) over every input that runs. One runs it as SWATH,
-    recorded as aif_run_as_swath and on each assignment as basis aif_single_ce_as_swath. More than one holds it:
-    skip, with AIF_MULTI_CE_HOLD among the reasons and hold true, no assignment, and aif_collision_energies; so
-    does an input that records none (AIF_CE_UNRECORDED_HOLD). A unit to be split is split first, and each part is
-    decided by the rule on its own.
+    NATIVE AIF (user decision, 2026-12-12; AIF_NATIVE_RULE). All AIF inputs remain AIF, including single-CE
+    units. The former single-CE AIF-as-SWATH rule remains readable for historical dispositions only. Multiple
+    energies require #825; missing energies or an incapable Console still hold the unit, with no assignment.
+    A split unit's parts are decided separately, and each input uses only its own energy set.
 
     MULTI-ENERGY AIF WITH #825 (AIF_MULTI_CE_RULE). ``multi_energy_aif_console`` is the probe of the configured
     Console (workflow.multi_energy_aif_console); every AIF unit's disposition records it as given. Where it shows
@@ -1490,6 +1489,24 @@ def _decide_disposition_from_headers(
     detail: list[str] = []
     disagreements: list[dict[str, Any]] = []
     assignments: dict[str, dict[str, Any]] = {}
+    from .person_acquisition import (
+        BASIS as PERSON_BASIS, KEY_BASIS as PERSON_KEY_BASIS, REQUEST_FIELD as PERSON_REQUEST_FIELD,
+        RESULT_FIELD as PERSON_RESULT_FIELD, RULE as PERSON_RULE, relative_key, validate_request,
+    )
+
+    curated = mapping(mapping(mapping(manifest.get("project")).get("repository_metadata")).get("curated_selection"))
+    person_request = curated.get(PERSON_REQUEST_FIELD)
+    person_decisions: dict[str, dict[str, Any]] = {}
+    person_applied: dict[str, dict[str, Any]] = {}
+    person_refused: list[dict[str, str]] = []
+    person_error = ""
+    if person_request is not None:
+        try:
+            if curated.get("standing") != "accepted_decision":
+                raise ValueError("Person acquisition decisions require the approved revised triage")
+            person_decisions = validate_request(person_request, str(curated.get("triage_sha256") or ""))
+        except (ValueError, TypeError) as error:
+            person_error = str(error)
     # Each input whose polarity was read from its file name (FILE_NAME_POLARITY_RULE): recorded in the disposition,
     # on its assignment, and, for a split part, carried from its parent's split (manifest polarity_inferences).
     polarity_inferences: list[dict[str, Any]] = []
@@ -1575,6 +1592,10 @@ def _decide_disposition_from_headers(
             **({"polarity_inferences": polarity_inferences} if polarity_inferences else {}),
             **({"polarity_split": polarity_split_record()} if _polarity_split(manifest) else {}),
             **({"untargeted_inference": dict(untargeted_inference)} if untargeted_inference else {}),
+            **({PERSON_REQUEST_FIELD: person_request, PERSON_RESULT_FIELD: {
+                "rule": PERSON_RULE, "key_basis": PERSON_KEY_BASIS,
+                "by_input": dict(person_applied), "refused": list(person_refused),
+            }} if person_request is not None else {}),
             **extra,
             "assignments": assignments,
         }
@@ -1772,6 +1793,23 @@ def _decide_disposition_from_headers(
             readable.append((path, entry))
         else:
             unreadable.append((path, entry))
+    # Early exclusions never enter person_decision's readable/unreadable checks.
+    if person_decisions:
+        for item in excluded:
+            try:
+                key = relative_key(aif_input_key(item["path"], manifest.get("input_directory")))
+            except ValueError:
+                # The request-scope check below refuses invalid candidate keys.
+                continue
+            if key in person_decisions:
+                person_refused.append({
+                    **item, "input_key": key, "reason": "person_acquisition_input_excluded",
+                    "exclusion_reason": item["reason"],
+                })
+        if person_refused:
+            reasons.append("person_acquisition_decision_refused")
+            detail.append("An approved acquisition input was excluded before decision; review and replan the complete unit.")
+            return result("skip", hold=True)
     if missing or uninspected:
         # Only an input that was read and failed is excluded on its own. One that is gone, or that this
         # preflight never read - a partial download, candidates that changed after it - would shrink the run
@@ -1788,12 +1826,63 @@ def _decide_disposition_from_headers(
                 + ", ".join(Path(item).name for item in uninspected[:5])
                 + ". Preflight every input again."
             )
-        return result("skip")
+        return result("skip", **({"hold": True} if person_request is not None else {}))
+
+    if person_request is not None:
+        try:
+            candidate_keys = {relative_key(aif_input_key(path, manifest.get("input_directory"))) for path in candidates}
+            unknown_keys = sorted(set(person_decisions) - candidate_keys)
+            if unknown_keys:
+                person_error = "Person acquisition decision names input(s) outside this unit: " + ", ".join(unknown_keys)
+        except ValueError as error:
+            person_error = str(error)
+        if person_error:
+            reasons.append("person_acquisition_decision_refused")
+            detail.append(person_error)
+            person_refused.append({"input_key": "", "reason": person_error})
+            return result("skip", hold=True)
+
+    def person_decision(path: str, entry: Mapping[str, Any]) -> dict[str, Any] | None:
+        if not person_decisions:
+            return None
+        key = relative_key(aif_input_key(path, manifest.get("input_directory")))
+        decision = person_decisions.get(key)
+        if decision is None:
+            return None
+        from .curated_selection import _admitted_by_member, member_for
+
+        member = next((str(row["triage_member_path"]) for row in lineage_rows
+                       if file_key(str(row.get("path") or "")) == file_key(path) and row.get("triage_member_path")), "")
+        if not member:
+            member = member_for(path, str(manifest.get("input_directory") or ""), _admitted_by_member(curated))
+        why = ""
+        if not member or relative_key(member) != relative_key(decision["member_path"]):
+            why = "person_acquisition_input_member_mismatch"
+        elif entry.get("outcome", OUTCOME_OK) not in READ_OUTCOMES:
+            why = "person_acquisition_header_not_read"
+        elif str(entry.get("acquisition_mode") or "").strip() != "Unknown" or entry_header_console(entry) is not None:
+            why = "person_acquisition_header_already_resolved"
+        elif _entry_flag(entry, "has_ms2", 2) is not True:
+            why = "person_acquisition_ms2_not_confirmed"
+        if why:
+            person_refused.append({"input_key": key, "reason": why})
+            return {"refused": True}
+        return decision
+
+    # The approved file set is indivisible: a stale/refused decision needs review, not a smaller run.
+    for path, entry in [*readable, *unreadable]:
+        person_decision(path, entry)
+    if person_refused:
+        reasons.append("person_acquisition_decision_refused")
+        detail.append("A person acquisition decision no longer applies; review and replan the complete unit.")
+        return result("skip", hold=True)
 
     header_based: set[str] = set()
     decided: list[tuple[str, dict[str, Any], str, str | None, str]] = []
     if readable:
         for path, entry in unreadable:
+            if person_decision(path, entry) is not None:
+                continue
             exclude(
                 path,
                 "raw_header_unsupported_format"
@@ -1813,6 +1902,8 @@ def _decide_disposition_from_headers(
                 f"({declared_as})."
             )
             for path, entry in unreadable:
+                if person_decision(path, entry) is not None:
+                    continue
                 decided.append((path, entry, declared_as, None, "declaration"))
 
     # HEADER FIRST (HEADER_RUN_METHODS). A read header decides each file, declared unit or not: what it gives
@@ -1821,6 +1912,11 @@ def _decide_disposition_from_headers(
     # settled with the rest of the unit (settle_overrides).
     unresolved_declared = 0
     for path, entry in readable:
+        person = person_decision(path, entry)
+        if person is not None:
+            if not person.get("refused"):
+                decided.append((path, entry, person["acquisition_type"], person["acquisition_type"], PERSON_BASIS))
+            continue
         header = str(entry.get("acquisition_mode") or "").strip()
         confidence = entry.get("confidence")
         confidence = float(confidence) if isinstance(confidence, (int, float)) else 0.0
@@ -1865,7 +1961,9 @@ def _decide_disposition_from_headers(
             # Product-ion-only data have no MS1 survey to find features in.
             exclude(path, "acquisition_out_of_scope:product_ion_only")
             continue
-        if basis == "declaration":
+        if basis == PERSON_BASIS:
+            console, console_basis = header_console, PERSON_BASIS
+        elif basis == "declaration":
             console, why = _declared_console_type(mode)
             warn(why)
             console_basis = "declaration"
@@ -1976,6 +2074,32 @@ def _decide_disposition_from_headers(
         inferred = next((item for item in polarity_inferences if file_key(item["path"]) == file_key(path)), None)
         if inferred is not None:
             assignments[file_key(path)].update(polarity_source=POLARITY_SOURCE_FILE_NAME, polarity_token=inferred["token"])
+    # Later MS1/polarity filters must not shrink an explicitly accepted input mapping either.
+    assigned_keys = ({relative_key(aif_input_key(item["path"], manifest.get("input_directory")))
+                      for item in assignments.values()} if person_decisions else set())
+    lost_decisions = set(person_decisions) - assigned_keys
+    if lost_decisions:
+        for path in candidates:
+            key = relative_key(aif_input_key(path, manifest.get("input_directory")))
+            if key not in lost_decisions:
+                continue
+            exclusion = next((item for item in excluded if file_key(item["path"]) == file_key(path)), {})
+            person_refused.append({**exclusion, "path": path, "input_key": key,
+                                   "reason": "person_acquisition_input_excluded",
+                                   "exclusion_reason": exclusion.get("reason", "input_not_assigned")})
+        assignments.clear()
+        reasons.append("person_acquisition_decision_refused")
+        detail.append("An approved acquisition input did not survive the run filters; review and replan the complete unit.")
+        return result("skip", hold=True)
+    # Both ordinary inputs and a polarity-split child's scan selection retain the same person evidence.
+    for assigned in assignments.values():
+        if assigned["basis"] == PERSON_BASIS:
+            input_key = relative_key(aif_input_key(assigned["path"], manifest.get("input_directory")))
+            person_applied[input_key] = dict(person_decisions[input_key])
+            assigned["person_acquisition_decision"] = {
+                "rule": PERSON_RULE, "input_key": input_key, **person_decisions[input_key],
+            }
+            warn(PERSON_RULE)
     if polarity_inferences:
         detail.append(
             f"{len(polarity_inferences)} input(s) whose raw header could not be read (unsupported_format) take their "
@@ -2106,9 +2230,8 @@ def _decide_disposition_from_headers(
         return result("split", split_key)
     ((console, polarity),) = groups
     if console == "AIF":
-        # AIF AS SWATH (user decision, 2026-10-07; AIF_AS_SWATH_RULE). The distinct MS2 collision energies over
-        # every input that runs: one runs the unit as SWATH; more than one runs it as AIF with a #825 Console (also
-        # where the inputs' sets differ, on record: 2026-10-08) and holds it without; none recorded holds it.
+        # AIF stays AIF (user decision 2026-12-12), independent of a per-file person's decision.
+        # Multi-CE still requires #825, and each input retains its own recorded energy set.
         energies: set[float] = set()
         unrecorded: list[str] = []
         # Each recorded input's own energies: #825 chooses among the energies of one file, never across files.
@@ -2143,6 +2266,7 @@ def _decide_disposition_from_headers(
             if isinstance(multi_energy_aif_console, Mapping)
             else {}
         )
+        probe["aif_processing_policy"] = {"rule": AIF_NATIVE_RULE, "console_acquisition_type": "AIF"}
         ready = multi_energy_aif_ready(multi_energy_aif_console)
         if unrecorded or (len(listed) > 1 and not ready):
             assignments.clear()
@@ -2152,7 +2276,7 @@ def _decide_disposition_from_headers(
                     f"The unit runs as AIF with {len(listed)} distinct MS2 collision energies ("
                     + ", ".join(f"{value:g} eV" for value in listed)
                     + "). Multi-energy AIF is held, not run, and its raw data are kept until a Console that settles "
-                    f"an all-ion spot's representative collision energy exists ({AIF_AS_SWATH_RULE}); "
+                    f"an all-ion spot's representative collision energy exists ({AIF_NATIVE_RULE}); "
                     "the configured Console has no multi-energy AIF processing (MsdialWorkbench#825; probe "
                     f"{str((multi_energy_aif_console or {}).get('probe') or 'not_probed')}). Preflight the unit again "
                     "with a Console that has it."
@@ -2168,7 +2292,7 @@ def _decide_disposition_from_headers(
                         "scans carry no collision energy."
                         if ready
                         else "data are kept until a Console that settles an all-ion spot's collision energy exists "
-                        f"({AIF_AS_SWATH_RULE})."
+                        f"({AIF_NATIVE_RULE})."
                     )
                 )
             return result("skip", hold=True, aif_collision_energies=listed, **probe)
@@ -2176,7 +2300,10 @@ def _decide_disposition_from_headers(
             # MULTI-ENERGY AIF WITH #825 (AIF_MULTI_CE_RULE): run as AIF. The Console reads the energies from the
             # data and processes each file with its own per-file representative collision energy.
             for assignment in assignments.values():
-                assignment.update(basis=AIF_MULTI_CE_BASIS)
+                if assignment.get("basis") == PERSON_BASIS:
+                    assignment["processing_basis"] = AIF_MULTI_CE_BASIS
+                else:
+                    assignment.update(basis=AIF_MULTI_CE_BASIS)
             processing = (
                 "the configured Console has multi-energy AIF processing (MsdialWorkbench#825): it deconvolutes each "
                 "energy separately and represents each peak by the energy of its MS/MS reference-spectrum match, or "
@@ -2230,17 +2357,18 @@ def _decide_disposition_from_headers(
                 **probe,
             )
         for assignment in assignments.values():
-            assignment.update(console_acquisition_type="SWATH", basis=AIF_AS_SWATH_BASIS)
+            assignment["processing_basis"] = AIF_NATIVE_RULE
         detail.append(
             f"The unit's {len(assignments)} AIF input(s) share one MS2 collision energy ({listed[0]:g} eV), so they "
-            f"run as SWATH, which the pinned Console deconvolutes alike ({AIF_AS_SWATH_RULE}); each input's header "
-            "type stays AIF in header_console_acquisition_type."
+            f"run natively as AIF under {AIF_NATIVE_RULE}. This unit policy replaces the former single-CE "
+            "AIF-as-SWATH mapping; a per-file person decision does not change its co-members' processing."
         )
         return result(
             "run",
-            console_acquisition_type="SWATH",
+            console_acquisition_type="AIF",
             ion_mode=polarity,
-            aif_run_as_swath={"collision_energies": listed, "rule": AIF_AS_SWATH_RULE},
+            aif_collision_energies=listed,
+            aif_native_run={"collision_energies": listed, "rule": AIF_NATIVE_RULE},
             **probe,
         )
     return result("run", console_acquisition_type=console, ion_mode=polarity)
