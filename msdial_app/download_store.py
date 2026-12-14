@@ -67,6 +67,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .campaign_authorization import CampaignAuthorization, CampaignAuthorizationError, load_campaign_authorization
 from .process_liveness import process_created_at, process_is_alive
+from .diagnostic_paths import extended_path
 
 
 STORE_DIRECTORY = "_dl"
@@ -1227,7 +1228,7 @@ class DownloadStore:
             path = directory / Path(*PurePosixPath(row["path"]).parts)
             expected = {"size": int(row["size"]), "mtime_ns": int(row["mtime_ns"])}
             try:
-                current = path.stat()
+                current = os.stat(extended_path(path))
             except FileNotFoundError:
                 mismatches.append({"path": row["path"], "kind": "missing", "expected": expected})
                 object_intact = object_intact and not row["path"].startswith("obj/")
@@ -1908,6 +1909,7 @@ def unlink_tree(root: str | Path) -> dict[str, Any]:
 
 
 def _unlink_entry(path: Path, result: dict[str, Any]) -> None:
+    path = Path(extended_path(path, always=True))
     try:
         details = os.lstat(path)
     except FileNotFoundError:
@@ -2119,10 +2121,10 @@ def _is_read_only(details: os.stat_result) -> bool:
 
 def _walk_tree(root: Path) -> Iterator[tuple[Path | None, Path | None]]:
     """Yield (directory, None) and (None, file) below `root`, refusing links and reparse points."""
-    with os.scandir(root) as entries:
+    with os.scandir(extended_path(root, always=True)) as entries:
         children = sorted(entries, key=lambda entry: entry.name)
     for entry in children:
-        path = Path(entry.path)
+        path = root / entry.name
         details = entry.stat(follow_symlinks=False)
         if _is_link_like(details):
             raise StoreError(f"Store trees must not contain links or reparse points: {path}")
@@ -2147,7 +2149,7 @@ def _refuse_reparse_points(root: Path) -> None:
 
 
 def _member_row(directory: Path, path: Path) -> dict[str, Any]:
-    details = path.stat()
+    details = os.stat(extended_path(path))
     return {
         "path": PurePosixPath(*path.relative_to(directory).parts).as_posix(),
         "size": details.st_size,
