@@ -2963,7 +2963,7 @@ class LostUpdateTests(_Scratch):
 
 
 
-# ---- Native AIF policy (2026-12-12), with historical AIF-as-SWATH gate coverage -----------------------------
+# ---- Single-CE AIF as SWATH and multi-CE AIF processing --------------------------------------------------
 
 
 def _waters_record(path: str, energies: list[float], *, reference_level: str | None = None) -> dict:

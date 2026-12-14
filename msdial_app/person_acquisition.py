@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 RULE = "header_unknown_decided_by_person_2026_12_11"
+CAPABILITY = "campaign_person_decided_acquisition"
 BASIS = "person_answer"
 QUESTION_CODE = "acquisition_unresolved"
 DECISIONS_FIELD = "person_decided_acquisition_by_input"

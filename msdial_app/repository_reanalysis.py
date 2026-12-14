@@ -76,6 +76,7 @@ from .raw_metadata_preflight import (
     UNATTRIBUTED_MEMBERS_WARNING,
 )
 from .reader_created import container_members, reader_created_files, reader_created_names
+from .person_acquisition import CAPABILITY as PERSON_DECIDED_ACQUISITION_CAPABILITY
 
 try:
     import msvcrt
@@ -7122,7 +7123,7 @@ def _apply_disposition(
         entry.pop("console_processing_basis", None)
         if assigned and assigned.get("person_acquisition_decision"):
             entry["person_acquisition_decision"] = dict(assigned["person_acquisition_decision"])
-            entry["acquisition_type"] = assigned["console_acquisition_type"]
+            entry["acquisition_type"] = assigned["person_acquisition_decision"]["acquisition_type"]
             # Match _entry_flag's bool-first fallback without rewriting the header evidence.
             entry["person_acquisition_decision"]["ms2_evidence"] = (
                 "has_ms2" if isinstance(entry.get("has_ms2"), bool) else "ms_levels"

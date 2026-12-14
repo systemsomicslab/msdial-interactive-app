@@ -19,8 +19,9 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
   mobility, missing vendor companions and conversion requirements) hold the complete unit as well.
 - Single-CE AIF retains `single_ce_aif_as_swath_2026_10_07`: header-typed and person-decided AIF
   both run as SWATH with MS2 deconvolution amplitude cutoff 0. Person acquisition evidence stays AIF,
-  separate from `console_processing_basis`. The native-AIF proposal is withdrawn; its attribution
-  to an author decision was incorrect. Multi-CE (including mixed single/multi-CE units) retains #825
+  separate from `console_processing_basis` and the processing `console_acquisition_type`.
+  The agent advertises `campaign_person_decided_acquisition` for capability-based runner checks.
+  Multi-CE (including mixed single/multi-CE units) retains #825
   and the unchanged #106 cutoff rule/factor. DDA/SWATH are not reclassified by CE count.
 
 ## [0.5.76] - Unreleased

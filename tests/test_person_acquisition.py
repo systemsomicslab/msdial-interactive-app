@@ -19,6 +19,13 @@ from msdial_app.repository_reanalysis import (
 
 
 class PersonAcquisitionTests(unittest.TestCase):
+    def test_person_request_capability_is_advertised_by_the_processing_code(self):
+        from msdial_app import repository_reanalysis
+        from msdial_app.agent_bridge import summarize_jobs
+
+        self.assertEqual(person.CAPABILITY, repository_reanalysis.PERSON_DECIDED_ACQUISITION_CAPABILITY)
+        self.assertIn(person.CAPABILITY, summarize_jobs({})["capabilities"])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -289,10 +296,11 @@ class PersonAcquisitionTests(unittest.TestCase):
         _apply_disposition(self.manifest, result, result["assignments"])
         self.manifest["campaign_disposition"] = {**result, "applied": True}
         entries = self.manifest["raw_metadata_preflight"]["summary"]["per_file"]
-        self.assertEqual(("Unknown", person.BASIS, AIF_AS_SWATH_BASIS, "SWATH", "AIF"),
+        self.assertEqual(("Unknown", person.BASIS, AIF_AS_SWATH_BASIS, "SWATH", "AIF", "AIF"),
                          (entries[0]["acquisition_mode"], entries[0]["console_acquisition_basis"],
                           entries[0]["console_processing_basis"], entries[0]["console_acquisition_type"],
-                          entries[0]["person_acquisition_decision"]["acquisition_type"]))
+                          entries[0]["person_acquisition_decision"]["acquisition_type"],
+                          entries[0]["acquisition_type"]))
         built = build_repository_analysis_rows(self.manifest)
         self.assertFalse(built.get("failures"), built)
         self.assertEqual(["SWATH", "SWATH"], [row["acquisition_type"] for row in built["rows"]])

@@ -25,7 +25,7 @@ the remaining sample set. MS2 proof is stored in the decision as `ms2_evidence`,
 into the raw-header `has_ms2` field. Mixed/polarity split children subset requests and admitted rows
 while retaining original question, triage and log hashes.
 Keys are paths relative to `input_directory`, case-insensitive, never basenames. Original headers stay
-unchanged; the disposition and per-file record retain the decision and `acquisition_type`, and the
+unchanged; the disposition and per-file record retain the acquired type in `acquisition_type`, and the
 input lineage must match the exact kept archive member. One question code scopes the answer;
 duplicate acquisition questions are refused. Polarity-split inputs retain the same evidence. The
 CSV carries the processing Console type. One distinct MS2 collision energy across run inputs keeps
@@ -34,8 +34,9 @@ SWATH, with `Amplitude cut off: 0`. A person's acquisition remains AIF in the de
 remains `person_answer`; `console_processing_basis` is `aif_single_ce_as_swath`. Header co-members
 keep their baseline mapping. More than one CE, including mixed single/multi-CE files, retains #825,
 per-file CE sets and the unchanged `aif_ms2dec_amplitude_cutoff_v1` rule (default factor 0.5).
-DDA/SWATH are not reclassified by CE count. The native-AIF proposal is withdrawn; its attribution
-to a later author decision was incorrect.
+DDA/SWATH are not reclassified by CE count. The agent capability
+`campaign_person_decided_acquisition` identifies code that applies these bound requests; a version
+number alone is not proof of support.
 
 The campaign ACQ-1 gate checks the exact per-file and binding-disposition evidence and reports this
 exception as WARN, never PASS. Development approval is not a runtime person answer.
