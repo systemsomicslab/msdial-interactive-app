@@ -1450,11 +1450,12 @@ def _relative(path_text: str, data_root: str) -> str:
     return path.strip("/")
 
 
-def member_for(path_text: str, data_root: str, members: Iterable[str]) -> str:
+def member_for(path_text: str, data_root: str, members: Iterable[str], placements: Iterable[Mapping[str, Any]] = ()) -> str:
     """The kept member path an input on disk is: its path under the data root, or that path less leading folders (the
     folder an archive unpacked into), ending on a path boundary with the member. The longest member wins; '' for none.
     """
-    relative = _member_key(_relative(path_text, data_root))
+    from .archive_placement import relocate
+    relative = _member_key(relocate(_relative(path_text, data_root), placements, reverse=True))
     best = ""
     for member in members:
         key = _member_key(member)
@@ -1477,14 +1478,16 @@ def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) ->
     if not isinstance(block, dict):
         return
     by_member = _admitted_by_member(block)
+    from .archive_placement import metadata_entries
+    placements = metadata_entries(metadata)
     for row in [*(table.get("rows") or []), *(table.get("excluded") or [])]:
         if not isinstance(row, dict):
             continue
-        member = member_for(str(row.get("path") or ""), str(data_root), by_member)
+        member = member_for(str(row.get("path") or ""), str(data_root), by_member, placements)
         if not member:
             conversion = (row.get("source") or {}).get("conversion") if isinstance(row.get("source"), dict) else None
             source = str((conversion or {}).get("path") or "") if isinstance(conversion, dict) else ""
-            member = member_for(source, str(data_root), by_member) if source else ""
+            member = member_for(source, str(data_root), by_member, placements) if source else ""
         if member:
             kept = by_member[member]
             row["selected_by"] = "curated_selection"
@@ -1617,15 +1620,17 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
     data_root = str(manifest.get("input_directory") or "")
     raw_directory = _raw_directory(manifest)
     sources = _conversion_sources(manifest)
+    from .archive_placement import metadata_entries
+    placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
     files: list[dict[str, Any]] = []
     disagreements: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in per_file:
         path = str(entry["file"])
-        member = member_for(path, data_root, by_member)
+        member = member_for(path, data_root, by_member, placements)
         if not member and _file_key(path) in sources:
             # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
-            member = member_for(sources[_file_key(path)], data_root, by_member)
+            member = member_for(sources[_file_key(path)], data_root, by_member, placements)
         relative = _portable_path(path, data_root, raw_directory)
         if not member:
             item = {"file": relative, "member_path": None, "result": "disagree", "reason": "not_in_selection",
@@ -1941,7 +1946,9 @@ def _unit_view(
             continue
         path = str(row["path"])
         relative = _relative(path, data_root)
-        member = member_for(path, data_root, kept) if kept else ""
+        from .archive_placement import metadata_entries
+        placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
+        member = member_for(path, data_root, kept, placements) if kept else ""
         role = str((kept.get(member) or {}).get("role") or "").strip().casefold() if member else ""
         name = PurePosixPath(relative).name
         sample_id = str(row.get("sample_id") or "")

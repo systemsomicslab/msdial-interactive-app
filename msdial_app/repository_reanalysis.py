@@ -33,6 +33,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Mapping
 from . import archives, encoding_preference, encoding_rule, wiff_fallback
 from .archives import ArchiveError, ExtractionLimits
+from .archive_placement import SCHEMA as PLACEMENT_SCHEMA, mapped_member, metadata_entries, plan_short_containers, relocate
 from .diagnostic_paths import (
     INTERMEDIATES_DIRECTORY,
     extended_path,
@@ -3491,11 +3492,61 @@ class _StoreLease:
         _copy_store_listing(Path(str(listing["path"])), copy_path, str(listing.get("sha256") or ""))
         rows = [row for row in _read_members_listing(copy_path) if row.get("disposition") == "extracted"]
         target = self.data_root.joinpath(*placement.split("/")) if placement else self.data_root
-        _refuse_long_final_paths(rows, target, LEASE_EXTRACTION_LIMITS, name)
+        declared = declared_analysis_inputs(self.project)
+        selection = self.project.repository_metadata.get("curated_selection") or {}
+        selected = [str(row.get("member_path") or "") for row in
+                    [*(selection.get("rows_kept") or []), *(selection.get("added_members_admitted") or [])]]
+        sample_names = _sample_file_names(self.project)
+        allowed = set(_project_allowlist(self.project, analysis_only=True, convertible=True))
+
+        def kept(relative: str) -> bool:
+            forms = _allowlist_forms(relative.casefold())
+            if selection:
+                return any(value.replace("\\", "/").strip("/").casefold() in forms for value in selected)
+            if declared:
+                return any(
+                    _safe_relative_name(str(entry.get("path") or "")).as_posix().casefold() in forms
+                    or (str(entry.get("kind") or "") == "archived_container"
+                        and PurePosixPath(str(entry.get("archive") or "")).name.casefold() == name.casefold())
+                    for entry in declared.values()
+                )
+            if not self.project.analysis_unit_id:
+                return True
+            path = self.data_root.joinpath(*relative.split("/"))
+            return (_path_matches_allowlist(path, self.data_root, allowed, allow_directory_descendants=True)
+                    or _is_sample_member(path, self.data_root, sample_names)
+                    or not any(sample_names))
+
+        plan = plan_short_containers(
+            rows, str(self.data_root), placement=placement, archive=name, kept=kept,
+            namespace=f"x{number}_", reserved=[item.get("target") or "" for item in self.placements],
+            max_path=LEASE_EXTRACTION_LIMITS.max_path_length,
+            max_directory=LEASE_EXTRACTION_LIMITS.max_directory_length,
+        )
+        paths = plan["member_paths"]
+        if paths:
+            mapped_rows = []
+            for row in rows:
+                member = str(row["path"])
+                relative = mapped_member(member, paths, placement)
+                if relative is None or (row.get("type") == "dir" and any(
+                    key.casefold().startswith(member.casefold() + "/") for key in paths
+                )):
+                    continue
+                mapped_rows.append({**row, "path": relative})
+            _refuse_long_final_paths(mapped_rows, self.data_root, LEASE_EXTRACTION_LIMITS, name)
+            block = self.project.repository_metadata.setdefault(
+                "archive_placements", {"schema": PLACEMENT_SCHEMA, "entries": [], "omitted": []}
+            )
+            for field in ("entries", "omitted"):
+                block[field].extend(item for item in plan[field] if item not in block[field])
+        else:
+            _refuse_long_final_paths(rows, target, LEASE_EXTRACTION_LIMITS, name)
         members: list[tuple[str, dict[str, Any]]] = [
-            (str(target.joinpath(*row["path"].split("/"))), {"member": row["path"], "archive": row["archive"]})
+            (str(self.data_root.joinpath(*relative.split("/"))), {"member": row["path"], "archive": row["archive"]})
             for row in rows
             if row.get("type") == "file"
+            for relative in [mapped_member(str(row["path"]), paths, placement)] if relative is not None
         ]
         tree = self.store.object_directory(object_id) / "t"
         container_root = str(extraction.get("container_root") or "")
@@ -3516,9 +3567,11 @@ class _StoreLease:
                 "extracted_by": (entry.get("tree") or {}).get("extracted_by"),
                 "extracted_at": (entry.get("tree") or {}).get("extracted_at"),
             },
+            **({"placement_map": plan["entries"], "omitted_members": plan["omitted"]} if paths else {}),
         }
         self.tree_records.append((len(self.placements), record))
-        self.placements.append({"url": str(download.get("source_url") or ""), "source": "tree", "target": placement})
+        self.placements.append({"url": str(download.get("source_url") or ""), "source": "tree", "target": placement,
+                                **({"member_paths": paths} if paths else {})})
         return record, members
 
     def extraction_counts(self) -> dict[str, Any]:
@@ -3966,6 +4019,7 @@ def build_input_lineage(
             relative = path.resolve().relative_to(data_root.resolve()).as_posix()
         except ValueError:
             relative = ""
+        relative = relocate(relative, metadata_entries(project.repository_metadata), reverse=True)
         candidates = {relative.casefold()} if relative else set()
         if relative.casefold().startswith("files/"):
             candidates.add(relative.casefold()[6:])
@@ -5463,6 +5517,16 @@ def _container_listing(record: dict[str, Any], container: Path) -> dict[str, Any
         member = container.relative_to(Path(str(record.get("destination") or ""))).as_posix()
     except ValueError:
         member = ""
+    if record.get("placement_map"):
+        root = Path(str(record.get("destination") or ""))
+        for _ in PurePosixPath(str(record.get("placement") or "")).parts:
+            root = root.parent
+        try:
+            original = relocate(container.relative_to(root).as_posix(), record["placement_map"], reverse=True)
+            prefix = str(record.get("placement") or "").strip("/")
+            member = original[len(prefix) + 1:] if prefix and original.startswith(prefix + "/") else original
+        except ValueError:
+            pass
     return {**_listing_reference(record), "container": member}
 
 
@@ -5546,6 +5610,14 @@ def recorded_extraction(
             continue
         destination = Path(str(record["destination"]))
         relative = _relative_to_data_root(path, destination)
+        disk_destination, disk_relative = destination, relative
+        if record.get("placement_map"):
+            disk_destination = Path(str(owner.get("input_directory") or destination))
+            disk_relative = _relative_to_data_root(path, disk_destination)
+            if disk_relative is not None:
+                original = relocate(disk_relative, record["placement_map"], reverse=True)
+                prefix = str(record.get("placement") or "").strip("/")
+                relative = original[len(prefix) + 1:] if prefix and original.startswith(prefix + "/") else original
         if relative is None:
             continue
         rows, problem = _recorded_listing(record, listings)
@@ -5560,7 +5632,7 @@ def recorded_extraction(
         download = facts["downloads"].get(_file_key(str(record.get("download_path") or "")))
         if download is None:
             return None, f"{name}, which its listing says it came out of, is no archive the unit downloaded"
-        linked = _link_in_member_path(path, destination, relative)
+        linked = _link_in_member_path(path, disk_destination, disk_relative)
         if linked:
             return None, linked
         try:
@@ -13863,7 +13935,8 @@ def declared_analysis_inputs(project: RepositoryProject) -> dict[str, dict[str, 
             key = _safe_relative_name(str(entry.get("path") or "")).as_posix().casefold()
         except ValueError:
             continue
-        result[key] = entry
+        placed_key = relocate(key, metadata_entries(project.repository_metadata)).casefold()
+        result[placed_key] = entry
     return result
 
 
@@ -15246,7 +15319,7 @@ def _refuse_long_final_paths(
 ) -> None:
     """Refuse an archive whose members would be too long for the Console where they finally land.
 
-    archives.py holds every path to the limits under the staging directory it extracts into. The
+    Direct extraction holds paths to the staging limits; store extraction uses extended targets. The
     members then move under the data root, at their placement, which can be longer: a per-sample
     container listed in FILES/RAW_FILES/pos/ lands nine characters deeper than raw\\x<n> put it.
     LongPathsEnabled is 0 on the campaign host and the .NET Framework Console opens MAX_PATH paths.
@@ -15270,6 +15343,7 @@ def _refuse_long_final_paths(
 
 
 def _same_bytes(left: Path, right: Path) -> bool:
+    left, right = Path(extended_path(left)), Path(extended_path(right))
     if left.stat().st_size != right.stat().st_size:
         return False
     with left.open("rb") as first, right.open("rb") as second:
