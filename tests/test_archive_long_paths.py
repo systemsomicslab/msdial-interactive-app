@@ -3,6 +3,8 @@
 import io
 import os
 import stat
+import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -73,6 +75,38 @@ class StoreLongPathTests(unittest.TestCase):
         self.assertEqual("reused", second["action"])
         self.assertEqual(first["sha256"], second["sha256"])
         self.assertTrue(unlink_tree(store.object_directory(first["object_id"]) / "t")["complete"])
+
+    def test_tar_over_300_characters(self):
+        archive = self.root / "bundle.tar"
+        with tarfile.open(archive, "w") as handle:
+            info = tarfile.TarInfo(self.member)
+            info.size = 4
+            handle.addfile(info, io.BytesIO(b"data"))
+        record = archives.extract_archive(archive, self.root / "tar", allow_long_paths=True)
+        self.assertEqual(b"data", Path(extended_path(self.root / "tar" / self.member)).read_bytes())
+        self.assertEqual(1, record["tree"]["files"])
+        with self.assertRaises(archives.ArchiveError) as caught:
+            archives.extract_archive(archive, self.root / "refused")
+        self.assertIn("path_too_long", [row["reason"] for row in caught.exception.rejected])
+
+    def test_real_sevenzip_long_and_plain_output_argument(self):
+        tool = archives.find_sevenzip()
+        if not tool:
+            self.skipTest("7-Zip not installed; no download")
+        source = self.root / "source"
+        deep = Path(extended_path(source / self.member))
+        deep.parent.mkdir(parents=True)
+        deep.write_bytes(b"data")
+        archive = self.root / "bundle.7z"
+        subprocess.run([tool.executable, "a", str(archive), "."], cwd=extended_path(source),
+                       check=True, capture_output=True)
+        record = archives.extract_archive(archive, self.root / "seven", allow_long_paths=True)
+        self.assertEqual(b"data", Path(extended_path(self.root / "seven" / self.member)).read_bytes())
+        with self.assertRaises(archives.ArchiveError):
+            archives.extract_archive(archive, self.root / "refused")
+        short = self.archive([("sample.mzML", b"data")])
+        record = archives.extract_archive(short, self.root / "plain", reader="sevenzip")
+        self.assertFalse(any(arg.startswith("-o\\\\?\\") for arg in record["argv"]))
 
     def test_long_mode_preserves_all_unsafe_listing_guards(self):
         for name, reason in [("../evil", "parent_traversal"), ("C:/evil", "drive_path"),

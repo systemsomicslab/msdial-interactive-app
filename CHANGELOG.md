@@ -6,6 +6,9 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
 ## [0.5.78] - Unreleased
 
+- Review: ordinary 7-Zip extraction retains a plain output argument. Real 7-Zip and tar
+  regressions cover members over 300 characters; all listing safety guards still apply.
+
 ### Fixed
 - The accession download store extracts and verifies safe archive members beyond MAX_PATH using
   Windows extended targets, including the move into the store and its member inventory. Reader
