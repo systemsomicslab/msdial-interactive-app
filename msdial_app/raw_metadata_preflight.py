@@ -1880,8 +1880,6 @@ def _decide_disposition_from_headers(
     decided: list[tuple[str, dict[str, Any], str, str | None, str]] = []
     if readable:
         for path, entry in unreadable:
-            if person_decision(path, entry) is not None:
-                continue
             exclude(
                 path,
                 "raw_header_unsupported_format"
@@ -1901,8 +1899,6 @@ def _decide_disposition_from_headers(
                 f"({declared_as})."
             )
             for path, entry in unreadable:
-                if person_decision(path, entry) is not None:
-                    continue
                 decided.append((path, entry, declared_as, None, "declaration"))
 
     # HEADER FIRST (HEADER_RUN_METHODS). A read header decides each file, declared unit or not: what it gives
