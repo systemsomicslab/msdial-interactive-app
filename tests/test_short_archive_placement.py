@@ -7,6 +7,7 @@ from pathlib import Path
 
 from test_accession_download_store import _Client, _Workspace, _zip
 from msdial_app import curated_selection as cs
+from msdial_app.archives import ArchiveError
 from msdial_app.archive_placement import mapped_member, plan_short_containers, relocate
 from msdial_app.diagnostic_paths import extended_path
 from msdial_app.download_store import MaterializationCollision, materialize_unit_tree
@@ -21,13 +22,19 @@ class ShortPlacementTests(_Workspace):
         _remove_tree(self.base)
         super().tearDown()
 
-    def lease(self, *, long=True, added=False):
+    def lease(self, *, long=True, added=False, duplicate=False, file=False, explicit=False):
         prefix = "/".join(["deposited_directory_" * 2] * 3) + "/" if long else ""
         member = prefix + "sample.d"
         ignored = prefix + "other.d"
         method = "AcqData/" + "deposited_method_" * 3 + ".m/MethodMetaData.xml"
         entries = {member + "/" + method: b"whole method", member + "/AcqData/MSScan.bin": b"raw bytes",
                    ignored + "/" + method: b"not selected"}
+        if file:
+            prefix = "deposited_directory/" * 12
+            member = prefix + ("sample.raw" if file == "raw" else "sample.mzML")
+            entries = {member: b"raw"}
+        if explicit:
+            entries[prefix] = b""
         payload = _zip(entries)
         url = "https://example.org/bundle.zip"
         row = {"member_path": member, "archive": "bundle.zip", "sample_id": "sample", "row_index": 0,
@@ -45,8 +52,29 @@ class ShortPlacementTests(_Workspace):
             analysis_inputs_declared=True, repository_metadata={"curated_selection": selection},
         )
         self.client = _Client({url: payload})
+        if duplicate:
+            other_url = "https://example.org/b.zip"
+            other = _zip({key: b"different bytes" for key in entries})
+            project.files.append(RepositoryFile(name="b.zip", url=other_url, role="shared_raw_archive",
+                                 size_bytes=len(other), checksum=hashlib.md5(other).hexdigest()))
+            self.client = _Client({url: payload, other_url: other})
         manifest = create_download_lease(project, self.root, 10**9, client=self.client, store_mode="always")
         return manifest, member, ignored, method
+
+    def test_two_archives_different_bytes_same_short_source_are_refused(self):
+        with self.assertRaises(MaterializationCollision) as caught:
+            self.lease(duplicate=True)
+        self.assertIn("same_path", str(caught.exception))
+
+    def test_explicit_nonvendor_directory_never_omits_kept_mzml(self):
+        with self.assertRaises(ArchiveError) as caught:
+            self.lease(file="mzml", explicit=True)
+        self.assertIn("path_too_long", [row["reason"] for row in caught.exception.rejected])
+
+    def test_single_thermo_raw_file_refuses_instead_of_shortening(self):
+        with self.assertRaises(ArchiveError) as caught:
+            self.lease(file="raw", explicit=True)
+        self.assertIn("path_too_long", [row["reason"] for row in caught.exception.rejected])
 
     def test_kept_container_moves_whole_and_csv_reconciliation_and_attribution_follow(self):
         manifest, member, ignored, method = self.lease()

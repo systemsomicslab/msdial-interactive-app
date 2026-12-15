@@ -3495,7 +3495,8 @@ class _StoreLease:
         declared = declared_analysis_inputs(self.project)
         selection = self.project.repository_metadata.get("curated_selection") or {}
         selected = [str(row.get("member_path") or "") for row in
-                    [*(selection.get("rows_kept") or []), *(selection.get("added_members_admitted") or [])]]
+                    [*(selection.get("rows_kept") or []), *(selection.get("added_members_admitted") or [])]
+                    if not row.get("archive") or str(row["archive"]).casefold() == name.casefold()]
         sample_names = _sample_file_names(self.project)
         allowed = set(_project_allowlist(self.project, analysis_only=True, convertible=True))
 
@@ -3509,6 +3510,7 @@ class _StoreLease:
                     or (str(entry.get("kind") or "") == "archived_container"
                         and PurePosixPath(str(entry.get("archive") or "")).name.casefold() == name.casefold())
                     for entry in declared.values()
+                    if not entry.get("archive") or str(entry["archive"]).casefold() == name.casefold()
                 )
             if not self.project.analysis_unit_id:
                 return True
@@ -3524,6 +3526,18 @@ class _StoreLease:
             max_directory=LEASE_EXTRACTION_LIMITS.max_directory_length,
         )
         paths = plan["member_paths"]
+        # Exceptional placements must not bypass the natural same-path collision guard.
+        for _index, previous in self.tree_records:
+            previous_rows = _read_members_listing(Path(previous["members_tsv"]["path"]))
+            for mapping, candidates, prefix in (
+                (plan["entries"], previous_rows, str(previous.get("placement") or "")),
+                (previous.get("placement_map") or [], rows, placement),
+            ):
+                for item in mapping:
+                    source = str(item["source_path"]).casefold()
+                    if any((relative := "/".join(part for part in (prefix, str(row["path"])) if part).casefold())
+                           == source or relative.startswith(source + "/") for row in candidates):
+                        raise MaterializationCollision([{"kind": "same_path", "path": item["source_path"]}])
         if paths:
             mapped_rows = []
             for row in rows:
@@ -13935,7 +13949,8 @@ def declared_analysis_inputs(project: RepositoryProject) -> dict[str, dict[str, 
             key = _safe_relative_name(str(entry.get("path") or "")).as_posix().casefold()
         except ValueError:
             continue
-        placed_key = relocate(key, metadata_entries(project.repository_metadata)).casefold()
+        placed_key = relocate(key, metadata_entries(project.repository_metadata),
+                              archive=str(entry.get("archive") or "")).casefold()
         result[placed_key] = entry
     return result
 

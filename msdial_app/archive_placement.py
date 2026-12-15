@@ -6,17 +6,22 @@ from typing import Any, Callable, Iterable, Mapping
 SCHEMA = "msdial-archive-placements.v1"
 
 
-def relocate(path: str, entries: Iterable[Mapping[str, Any]], *, reverse: bool = False) -> str:
+def relocate(path: str, entries: Iterable[Mapping[str, Any]], *, reverse: bool = False,
+             archive: str = "") -> str:
     """Translate a relative path on component boundaries; longest matching container wins."""
     source, target = ("placed_path", "source_path") if reverse else ("source_path", "placed_path")
     path = str(path).replace("\\", "/").strip("/")
     matches = []
     for entry in entries:
+        if archive and str(entry.get("archive") or "").casefold() != archive.casefold():
+            continue
         before = str(entry.get(source) or "").replace("\\", "/").strip("/")
         after = str(entry.get(target) or "").replace("\\", "/").strip("/")
         if before and after and (path.casefold() == before.casefold()
                                  or path.casefold().startswith(before.casefold() + "/")):
             matches.append((len(before), after + path[len(before):]))
+    if len({value for length, value in matches if length == max((n for n, _ in matches), default=0)}) > 1:
+        raise ValueError("Ambiguous cross-archive source placement")
     return max(matches, default=(0, path))[1]
 
 
@@ -52,6 +57,10 @@ def plan_short_containers(
     paths: dict[str, str | None] = {}
     counter = 0
     for member, members in sorted(groups.items()):
+        # Explicit non-container directory rows must not hide independently grouped descendants.
+        if all(row.get("type") == "dir" for row in members) and any(
+                str(row["path"]).casefold().startswith(member.casefold() + "/") for row in rows):
+            continue
         natural = "/".join(part for part in (prefix, member) if part)
         def too_long(row):
             relative = "/".join(part for part in (prefix, str(row["path"])) if part)
@@ -65,7 +74,9 @@ def plan_short_containers(
             omitted.append({"archive": archive, "member_path": member, "source_path": natural,
                             "reason": "not_kept_overlong", "files": sum(row.get("type") == "file" for row in members)})
             continue
-        if not member.casefold().endswith((".d", ".raw")):
+        is_container = member.casefold().endswith((".d", ".raw")) and any(
+            str(row["path"]) != member or row.get("type") == "dir" for row in members)
+        if not is_container:
             # No shortening rule for a single file or a non-vendor directory. The final guard refuses it.
             continue
         while True:

@@ -6,6 +6,10 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
 ## [0.5.79] - Unreleased
 
+- Shortening is limited to directory containers, never individual Thermo `.raw` files.
+  Explicit directory entries cannot omit kept descendants. Exceptional cross-archive
+  source collisions refuse rather than choosing another archive's bytes.
+
 ### Fixed
 - Kept vendor containers whose natural archive placement exceeds Console path limits are placed
   whole under short folders, including their method folders. Overlong non-kept members may be
