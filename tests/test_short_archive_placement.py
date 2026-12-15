@@ -54,7 +54,7 @@ class ShortPlacementTests(_Workspace):
         self.client = _Client({url: payload})
         if duplicate:
             other_url = "https://example.org/b.zip"
-            other = _zip({key: b"different bytes" for key in entries})
+            other = payload if duplicate == "identical" else _zip({key: b"different bytes" for key in entries})
             project.files.append(RepositoryFile(name="b.zip", url=other_url, role="shared_raw_archive",
                                  size_bytes=len(other), checksum=hashlib.md5(other).hexdigest()))
             self.client = _Client({url: payload, other_url: other})
@@ -73,8 +73,20 @@ class ShortPlacementTests(_Workspace):
 
     def test_single_thermo_raw_file_refuses_instead_of_shortening(self):
         with self.assertRaises(ArchiveError) as caught:
-            self.lease(file="raw", explicit=True)
+            self.lease(file="raw")
         self.assertIn("path_too_long", [row["reason"] for row in caught.exception.rejected])
+
+    def test_natural_identical_content_still_merges_without_short_maps(self):
+        manifest, *_ = self.lease(long=False, duplicate="identical")
+        self.assertEqual("prepared", manifest["status"])
+        self.assertNotIn("archive_placements", manifest["project"]["repository_metadata"])
+
+    def test_declared_translation_is_archive_bound_and_ambiguous_ties_refuse(self):
+        maps = [{"archive": "a.zip", "source_path": "deep/sample.d", "placed_path": "x1/sample.d"},
+                {"archive": "b.zip", "source_path": "deep/sample.d", "placed_path": "x2/sample.d"}]
+        self.assertEqual("x1/sample.d", relocate("deep/sample.d", maps, archive="a.zip"))
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            relocate("deep/sample.d", maps)
 
     def test_kept_container_moves_whole_and_csv_reconciliation_and_attribution_follow(self):
         manifest, member, ignored, method = self.lease()
