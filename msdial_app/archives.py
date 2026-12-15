@@ -1719,7 +1719,8 @@ class _Extraction:
         )
         if rejected:
             raise _refusal(rejected, label)
-        work = Path(extended_path(work, always=True))
+        if self.allow_long_paths:
+            work = Path(extended_path(work, always=True))
         declared = sum(max(0, member.size) for member in members if not member.is_dir)
         self.admit(len(members), declared, depth, work, label)
         work.mkdir(parents=True)
