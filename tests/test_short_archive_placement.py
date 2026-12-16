@@ -37,7 +37,9 @@ class ShortPlacementTests(_Workspace):
         if explicit:
             entries[prefix] = b""
         if split:
-            prefix = "p" * 123 + "/"
+            data_root = self.root.resolve() / "metabolomics_workbench" / "ST000001" / "unit-a" / "raw" / "data"
+            # Keep the scan natural (230), but make the other archive's method overlong.
+            prefix = "p" * (230 - len(str(data_root)) - 2 - len("sample.d/AcqData/MSScan.bin")) + "/"
             member = prefix + "sample.d"
             entries = {member + "/AcqData/MSScan.bin": b"raw bytes"}
         payload = _zip(entries)
@@ -79,12 +81,16 @@ class ShortPlacementTests(_Workspace):
     def test_omitted_cross_archive_container_is_refused_in_both_orders(self):
         for reverse in (False, True):
             with self.subTest(reverse=reverse):
+                self.root = self.base / f"split{reverse}"
+                self.root.mkdir()
                 with self.assertRaises(MaterializationCollision):
                     self.lease(split=True, reverse=reverse)
 
     def test_cross_archive_natural_short_namespace_is_refused_in_both_orders(self):
         for reverse in (False, True):
             with self.subTest(reverse=reverse):
+                self.root = self.base / f"namespace{reverse}"
+                self.root.mkdir()
                 with self.assertRaises(MaterializationCollision):
                     self.lease(namespace=True, reverse=reverse)
 
