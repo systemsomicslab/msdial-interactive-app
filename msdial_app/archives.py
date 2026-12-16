@@ -1535,8 +1535,9 @@ def _xz_has_check(path: Path) -> bool:
     return decompressor.check not in (lzma.CHECK_NONE, lzma.CHECK_UNKNOWN)
 
 
-def _member_target(root: Path, path: str) -> Path:
-    return Path(extended_path(root.joinpath(*path.split("/")), always=True))
+def _member_target(root: Path, path: str, *, allow_long_paths: bool = False) -> Path:
+    target = root.joinpath(*path.split("/"))
+    return Path(extended_path(target, always=True)) if allow_long_paths else target
 
 
 def _verify_tree(
@@ -1943,7 +1944,7 @@ def _expand_nested(context: _Extraction, staging: Path, records: dict[str, dict[
                 {"path": row["path"], "reason": "inside_vendor_container"}
             )
             continue
-        archive = _member_target(staging, row["path"])
+        archive = _member_target(staging, row["path"], allow_long_paths=context.allow_long_paths)
         try:
             detection = detect_archive(archive)
         except ArchiveError as error:
