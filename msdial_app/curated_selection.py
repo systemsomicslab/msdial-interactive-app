@@ -1185,6 +1185,20 @@ def apply_curated_selection(
             row_polarities=sorted(row_polarities),
         )
 
+    from .person_acquisition import (
+        REQUEST_FIELD,
+        request_for_members,
+        resolve_triage_request,
+    )
+
+    try:
+        evidence_dir = Path(str(record["path"])).parent if record and record.get("path") else Path(triage_path).parent
+        person_request = resolve_triage_request(triage, triage_sha256, evidence_dir)
+        if child is not None:
+            person_request = request_for_members(person_request, [str(r["member_path"]) for r in [*kept, *added]])
+    except (ValueError, OSError, KeyError, StopIteration) as error:
+        raise CuratedSelectionError(CURATED_SELECTION_INVALID, f"Person acquisition decision: {error}") from error
+
     approved = False
     approval: dict[str, Any] = {}
     if campaign is not None:
@@ -1211,6 +1225,11 @@ def apply_curated_selection(
                 manifest_digest=str(campaign.get("manifest_digest") or ""),
             )
         approved_record = str((selection or {}).get("triage_record_sha256") or "").strip().casefold()
+        if person_request != (selection or {}).get(REQUEST_FIELD):
+            raise CuratedSelectionError(
+                CURATED_SELECTION_NOT_APPROVED,
+                "The person acquisition request differs from the one frozen in the approved campaign manifest.",
+            )
         if approved_record and approved_record != str((record or {}).get("sha256") or ""):
             raise CuratedSelectionError(
                 CURATED_SELECTION_RECORD_MISMATCH,
@@ -1425,6 +1444,7 @@ def apply_curated_selection(
         "flags": [dict(item) for item in triage.get("flags") or [] if isinstance(item, dict)],
         **({"rationale": triage["rationale"]} if triage.get("rationale") else {}),
         "standing": "accepted_decision" if approved else "model_inference",
+        **({REQUEST_FIELD: person_request} if person_request else {}),
         "applied_by": {"msdial_interactive_version": interactive_version or __version__},
     }
     return {
