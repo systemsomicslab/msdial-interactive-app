@@ -22,7 +22,8 @@ class ShortPlacementTests(_Workspace):
         _remove_tree(self.base)
         super().tearDown()
 
-    def lease(self, *, long=True, added=False, duplicate=False, file=False, explicit=False):
+    def lease(self, *, long=True, added=False, duplicate=False, file=False, explicit=False,
+              split=False, reverse=False, declaration="bundle.zip", namespace=False):
         prefix = "/".join(["deposited_directory_" * 2] * 3) + "/" if long else ""
         member = prefix + "sample.d"
         ignored = prefix + "other.d"
@@ -35,6 +36,10 @@ class ShortPlacementTests(_Workspace):
             entries = {member: b"raw"}
         if explicit:
             entries[prefix] = b""
+        if split:
+            prefix = "p" * 123 + "/"
+            member = prefix + "sample.d"
+            entries = {member + "/AcqData/MSScan.bin": b"raw bytes"}
         payload = _zip(entries)
         url = "https://example.org/bundle.zip"
         row = {"member_path": member, "archive": "bundle.zip", "sample_id": "sample", "row_index": 0,
@@ -52,6 +57,16 @@ class ShortPlacementTests(_Workspace):
             analysis_inputs_declared=True, repository_metadata={"curated_selection": selection},
         )
         self.client = _Client({url: payload})
+        if split or namespace:
+            other_url = "https://example.org/a.zip"
+            other = _zip({member + "/AcqData/" + "m" * 80 + ".m/MethodMetaData.xml": b"whole method"}
+                         if split else {( "x2_1" if reverse else "x1_1") + "/sample.d/extra": b"intruder"})
+            project.files.append(RepositoryFile(name="a.zip", url=other_url, role="shared_raw_archive",
+                                 size_bytes=len(other), checksum=hashlib.md5(other).hexdigest()))
+            if reverse:
+                project.files.reverse()
+            self.client = _Client({url: payload, other_url: other})
+        project.analysis_inputs[0]["archive"] = row["archive"] = declaration
         if duplicate:
             other_url = "https://example.org/b.zip"
             other = payload if duplicate == "identical" else _zip({key: b"different bytes" for key in entries})
@@ -60,6 +75,25 @@ class ShortPlacementTests(_Workspace):
             self.client = _Client({url: payload, other_url: other})
         manifest = create_download_lease(project, self.root, 10**9, client=self.client, store_mode="always")
         return manifest, member, ignored, method
+
+    def test_omitted_cross_archive_container_is_refused_in_both_orders(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                with self.assertRaises(MaterializationCollision):
+                    self.lease(split=True, reverse=reverse)
+
+    def test_cross_archive_natural_short_namespace_is_refused_in_both_orders(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                with self.assertRaises(MaterializationCollision):
+                    self.lease(namespace=True, reverse=reverse)
+
+    def test_listed_or_nested_archive_declarations_keep_path_too_long_refusal(self):
+        for declaration in ("listed/bundle.zip", "inner.d.zip"):
+            with self.subTest(declaration=declaration):
+                with self.assertRaises(ArchiveError) as caught:
+                    self.lease(declaration=declaration)
+                self.assertIn("path_too_long", [row["reason"] for row in caught.exception.rejected])
 
     def test_two_archives_different_bytes_same_short_source_are_refused(self):
         with self.assertRaises(MaterializationCollision) as caught:

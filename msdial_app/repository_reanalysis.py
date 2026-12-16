@@ -3500,6 +3500,15 @@ class _StoreLease:
         sample_names = _sample_file_names(self.project)
         allowed = set(_project_allowlist(self.project, analysis_only=True, convertible=True))
 
+        # Listed/nested declarations need an identity contract beyond the basename map.
+        # Until then retain the pre-shortening refusal rather than silently omitting their bytes.
+        archive_names = [str(row.get("archive") or "") for row in
+                         [*(selection.get("rows_kept") or []), *(selection.get("added_members_admitted") or []),
+                          *declared.values()] if row.get("archive")]
+        known_names = {str(item.name).casefold() for item in self.project.files}
+        if any("/" in value.replace("\\", "/") or value.casefold() not in known_names for value in archive_names):
+            _refuse_long_final_paths(rows, target, LEASE_EXTRACTION_LIMITS, name)
+
         def kept(relative: str) -> bool:
             forms = _allowlist_forms(relative.casefold())
             if selection:
@@ -3530,14 +3539,24 @@ class _StoreLease:
         for _index, previous in self.tree_records:
             previous_rows = _read_members_listing(Path(previous["members_tsv"]["path"]))
             for mapping, candidates, prefix in (
-                (plan["entries"], previous_rows, str(previous.get("placement") or "")),
-                (previous.get("placement_map") or [], rows, placement),
+                ([*plan["entries"], *plan["omitted"]], previous_rows, str(previous.get("placement") or "")),
+                ([*(previous.get("placement_map") or []), *(previous.get("omitted_members") or [])], rows, placement),
             ):
                 for item in mapping:
                     source = str(item["source_path"]).casefold()
                     if any((relative := "/".join(part for part in (prefix, str(row["path"])) if part).casefold())
-                           == source or relative.startswith(source + "/") for row in candidates):
+                           == source or relative.startswith(source + "/") or source.startswith(relative + "/")
+                           for row in candidates):
                         raise MaterializationCollision([{"kind": "same_path", "path": item["source_path"]}])
+            for mapping, candidates, prefix in (
+                (plan["entries"], previous_rows, str(previous.get("placement") or "")),
+                (previous.get("placement_map") or [], rows, placement),
+            ):
+                for item in mapping:
+                    namespace = str(item["placed_path"]).split("/")[0].casefold()
+                    if any("/".join(part for part in (prefix, str(row["path"])) if part)
+                           .split("/")[0].casefold() == namespace for row in candidates):
+                        raise MaterializationCollision([{"kind": "same_path", "path": namespace}])
         if paths:
             mapped_rows = []
             for row in rows:
