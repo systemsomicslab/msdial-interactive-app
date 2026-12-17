@@ -50,7 +50,9 @@ object.
 from __future__ import annotations
 
 import contextlib
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -60,6 +62,8 @@ import socket
 import stat
 import threading
 import time
+import urllib.parse
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -97,6 +101,7 @@ MAX_WINDOWS_PATH = 259
 MAX_WINDOWS_DIRECTORY_PATH = 247
 MEMBERS_HEADER = ("path", "size", "crc", "mtime_ns")
 _REPORTED_ITEMS = 50
+STORE_LISTING_VERSION = "1.0.0"
 # What a collection writes into an entry, and what installing the object again clears.
 _COLLECTION_FIELDS = (
     "collected_at", "collected_under", "collected_bytes", "release_record", "collection_kept",
@@ -440,6 +445,252 @@ class ClientFetcher:
 # --------------------------------------------------------------------------------------------------
 # The store
 # --------------------------------------------------------------------------------------------------
+
+
+def _listing_relative(value: Any) -> str:
+    """Validate before joining, without repairing absolute or ambiguous names."""
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise StoreError("Unsafe listing path.")
+    parts = value.rstrip("/").split("/")
+    if any(not part or part != part.strip() or part in {".", ".."} for part in parts):
+        raise StoreError("Unsafe listing path.")
+    for part in parts:
+        _path_component(part, "listing path")
+    return "/".join(parts)
+
+
+def _listing_file(root: Path, relative: str) -> Path:
+    path = root
+    for part in _listing_relative(relative).split("/"):
+        path = path / part
+        if _is_link_like(os.lstat(extended_path(path, always=True))):
+            raise StoreError("Listing paths must not cross links or reparse points.")
+    return Path(extended_path(path, always=True))
+
+
+def _listing_integer(value: Any) -> int:
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]+", str(value)):
+        raise StoreError("Invalid listing integer.")
+    return int(value)
+
+
+def store_listing(workspace_root: str | Path, repository: str, accession: str, url: str) -> dict[str, Any]:
+    """Return deposit names/content keys, never bytes or local paths, without writing or locking.
+
+    CRC-bearing archive listings read metadata only. Missing CRCs of extracted files read the
+    verified tree; nonarchives read and hash their object. Callers must budget those reads.
+    A concurrent collection/replacement refuses rather than returning a partial listing.
+    """
+    from .archives import is_archive_name
+    from .remote_archive import SCHEMA
+
+    provenance: dict[str, Any] = {"method": "download_store", "version": STORE_LISTING_VERSION}
+    try:
+        store = DownloadStore(workspace_root, repository, accession)
+        # Check the complete path, including accession/store ancestors, before opening metadata.
+        anchor = Path(workspace_root).absolute()
+        for parent in [anchor, *anchor.parents]:
+            if _is_link_like(os.lstat(parent)):
+                raise StoreError("Workspace paths must not cross links or reparse points.")
+        root = _listing_file(anchor, f"{store.repository}/{store.accession}/{STORE_DIRECTORY}")
+        snapshots: dict[Path, bytes] = {}
+
+        def metadata(relative: str) -> bytes:
+            path = _listing_file(root, relative)
+            data = path.read_bytes()
+            snapshots[path] = data
+            return data
+
+        key = store.url_key(url)
+        index = json.loads(metadata(f"index/{key}.json"))
+        if index.get("schema") != INDEX_SCHEMA or index.get("url") != url or index.get("url_key") != key:
+            raise StoreError("URL index identity mismatch.")
+        object_id = index.get("object_id", "")
+        if not isinstance(object_id, str) or not re.fullmatch(r"[0-9a-f]{16}", object_id):
+            raise StoreError("Invalid object id in URL index.")
+        base = f"o/{object_id}"
+        entry = json.loads(metadata(f"{base}/entry.json"))
+        if entry.get("schema") != OBJECT_SCHEMA or entry.get("state") != "ready" or entry.get("collected_at"):
+            raise StoreError("Object is not ready or is a tombstone.")
+        sha = entry.get("sha256", "")
+        if entry.get("object_id") != object_id or store.object_id_for(sha) != object_id:
+            raise StoreError("Object hash identity mismatch.")
+        if not isinstance(entry.get("md5"), str) or not _HEX_MD5.fullmatch(entry["md5"]):
+            raise StoreError("Invalid object MD5.")
+        name = _listing_relative(entry.get("name"))
+        if "/" in name:
+            raise StoreError("Object name is not a single component.")
+        aliases = entry.get("urls")
+        if not isinstance(aliases, list) or sum(
+            isinstance(alias, dict) and alias.get("url") == url and alias.get("url_key") == key
+            and alias.get("name") == index.get("name") for alias in aliases
+        ) != 1:
+            raise StoreError("URL alias is not bound to this object.")
+        alias_name = _listing_relative(index.get("name"))
+        if "/" in alias_name or is_archive_name(alias_name) != is_archive_name(name):
+            raise StoreError("URL alias changes object kind.")
+        size = _listing_integer(entry.get("size_bytes"))
+        provenance.update(object_id=object_id, sha256=sha, installed_at=entry.get("installed_at"),
+                          validators=index.get("validators"))
+        if not isinstance(entry.get("installed_at"), str) or not isinstance(index.get("validators"), dict):
+            raise StoreError("Missing installation or validator provenance.")
+
+        inventory_text = metadata(f"{base}/members.tsv").decode("utf-8")
+        reader = csv.DictReader(io.StringIO(inventory_text), delimiter="\t", quoting=csv.QUOTE_NONE)
+        if tuple(reader.fieldnames or ()) != MEMBERS_HEADER:
+            raise StoreError("Invalid store inventory header.")
+        inventory: dict[str, dict[str, Any]] = {}
+        stats: dict[Path, os.stat_result] = {}
+        for row in reader:
+            relative = _listing_relative(_unescape_tsv(row["path"]))
+            if relative.casefold() in inventory or not relative.startswith(("obj/", "t/")):
+                raise StoreError("Duplicate or invalid store inventory path.")
+            path = _listing_file(root, f"{base}/{relative}")
+            details = path.stat()
+            if (not stat.S_ISREG(details.st_mode) or details.st_size != _listing_integer(row["size"])
+                    or details.st_mtime_ns != _listing_integer(row["mtime_ns"])):
+                raise StoreError("Store inventory no longer matches its files.")
+            stats[path] = details
+            inventory[relative.casefold()] = {"path": path, "size": details.st_size}
+        obj = inventory.get(f"obj/{name}".casefold())
+        if obj is None or obj["size"] != size or sum(p.startswith("obj/") for p in inventory) != 1:
+            raise StoreError("Object size disagrees with entry or inventory.")
+
+        def computed(path: Path, *, object_bytes: bool = False) -> str:
+            crc = 0
+            digest, md5 = hashlib.sha256(), hashlib.md5()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    crc = zlib.crc32(chunk, crc)
+                    if object_bytes:
+                        digest.update(chunk)
+                        md5.update(chunk)
+            if object_bytes and (digest.hexdigest() != sha or md5.hexdigest() != entry["md5"].lower()):
+                raise StoreError("Object bytes disagree with their hashes.")
+            return f"{crc & 0xFFFFFFFF:08X}"
+
+        members: list[dict[str, Any]] = []
+        missing_keys: list[tuple[dict[str, Any], Path]] = []
+        if is_archive_name(name):
+            extraction, tree = entry.get("extraction"), entry.get("tree")
+            if not isinstance(extraction, dict) or not isinstance(tree, dict):
+                raise StoreError("Archive has no verified extraction.")
+            if extraction.get("archive_sha256") != sha or _listing_integer(extraction.get("archive_bytes")) != size:
+                raise StoreError("Extraction identity disagrees with object.")
+            if extraction.get("archive_name") != name or tree.get("path") != "t":
+                raise StoreError("Extraction name or tree root disagrees with object.")
+            listing = extraction.get("members_tsv") or {}
+            listing_name = f"archive-members-{sha[:12]}.tsv"
+            # Extraction records contain historical absolute paths; never follow them.
+            if Path(str(listing.get("path", "")).replace("\\", "/")).name != listing_name:
+                raise StoreError("Unexpected archive listing name.")
+            data = metadata(f"{base}/{listing_name}")
+            if hashlib.sha256(data).hexdigest() != listing.get("sha256"):
+                raise StoreError("Archive listing hash mismatch.")
+            reader = csv.DictReader(io.StringIO(data.decode("utf-8")), delimiter="\t", quoting=csv.QUOTE_NONE)
+            columns = ("path", "type", "size", "crc32", "modified", "depth", "archive", "member_name", "disposition")
+            if tuple(reader.fieldnames or ()) != columns:
+                raise StoreError("Invalid archive listing header.")
+            seen: set[str] = set()
+            extracted: set[str] = set()
+            for row in reader:
+                path = _listing_relative(row["path"])
+                _listing_relative(row["archive"])
+                if path.casefold() in seen:
+                    raise StoreError("Duplicate archive member path.")
+                seen.add(path.casefold())
+                row["size"], row["depth"] = _listing_integer(row["size"]), _listing_integer(row["depth"])
+                if row["depth"] < 1 or row["type"] not in {"file", "dir"} or row["disposition"] not in {
+                    "extracted", "expanded_archive", "dropped_metadata"
+                }:
+                    raise StoreError("Invalid archive member kind or lineage.")
+                if row["type"] == "dir" and (row["size"] or row["disposition"] == "expanded_archive"):
+                    raise StoreError("Invalid archive directory row.")
+                crc = row["crc32"]
+                if crc and not re.fullmatch(r"[0-9a-fA-F]{8}", crc):
+                    raise StoreError("Invalid archive member CRC32.")
+                row["crc32"] = crc.upper()
+                if row["type"] == "file" and row["disposition"] == "extracted":
+                    relative = f"t/{path}".casefold()
+                    item = inventory.get(relative)
+                    if item is None or item["size"] != row["size"]:
+                        raise StoreError("Archive listing size disagrees with verified tree.")
+                    extracted.add(relative)
+                    if not crc:
+                        missing_keys.append((row, item["path"]))
+                row["is_directory"] = row["type"] == "dir"
+                members.append(row)
+            tree_rows = {p for p in inventory if p.startswith("t/")}
+            if (extracted != tree_rows or len(members) != _listing_integer(listing.get("rows"))
+                    or len(tree_rows) != _listing_integer(tree.get("files"))
+                    or sum(inventory[p]["size"] for p in tree_rows) != _listing_integer(tree.get("bytes"))):
+                raise StoreError("Archive listing and tree inventory disagree.")
+            by_path = {row["path"].casefold(): row for row in members}
+            containers: set[str] = set()
+
+            def nested_records(record: dict[str, Any], depth: int) -> None:
+                nested = record.get("nested", [])
+                if not isinstance(nested, list):
+                    raise StoreError("Invalid nested extraction records.")
+                for child in nested:
+                    label = _listing_relative(child.get("archive_path"))
+                    container = by_path.get(label.casefold())
+                    if (label.casefold() in containers or container is None
+                            or container["disposition"] != "expanded_archive"
+                            or container["depth"] != depth
+                            or container["size"] != _listing_integer(child.get("archive_bytes"))
+                            or not re.fullmatch(r"[0-9a-f]{64}", str(child.get("archive_sha256", "")))):
+                        raise StoreError("Nested extraction disagrees with its container row.")
+                    containers.add(label.casefold())
+                    nested_records(child, depth + 1)
+
+            nested_records(extraction, 1)
+            if containers != {row["path"].casefold() for row in members if row["disposition"] == "expanded_archive"}:
+                raise StoreError("Expanded container lacks a nested extraction record.")
+            for row in members:
+                if row["depth"] == 1:
+                    if row["archive"] != name:
+                        raise StoreError("Outermost archive label disagrees with object.")
+                else:
+                    parent = by_path.get(row["archive"].casefold())
+                    if (parent is None or parent["disposition"] != "expanded_archive"
+                            or parent["depth"] != row["depth"] - 1):
+                        raise StoreError("Nested archive lineage is not bound to a container.")
+        else:
+            parsed = urllib.parse.urlsplit(url)
+            parts = urllib.parse.unquote(parsed.path, errors="strict").split("/")
+            positions = [i for i, part in enumerate(parts) if part == store.accession]
+            if len(positions) != 1 or parsed.scheme not in {"https", "http", "ftp"}:
+                raise StoreError("URL has no unambiguous accession-relative deposit path.")
+            relative = _listing_relative("/".join(parts[positions[0] + 1:]))
+            if any(p.startswith("t/") for p in inventory) or entry.get("tree"):
+                raise StoreError("Nonarchive object has an unexpected extraction tree.")
+            members = [{"path": relative, "size": size, "crc32": computed(obj["path"], object_bytes=True),
+                        "crc32_source": "computed", "archive": "", "depth": 0,
+                        "type": "file", "disposition": "extracted", "is_directory": False}]
+
+        # Only after all listing rows validate may missing keys cause tree-byte reads.
+        for row, path in missing_keys:
+            row.update(crc32=computed(path), crc32_source="computed")
+        for path, before in stats.items():
+            after = _listing_file(root, path.relative_to(root).as_posix()).stat()
+            if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+                raise StoreError("Store files changed during listing.")
+        for path, before in snapshots.items():
+            relative = path.relative_to(root).as_posix()
+            if _listing_file(root, relative).read_bytes() != before:
+                raise StoreError("Store metadata changed during listing.")
+        files = [row for row in members if row["type"] == "file"]
+        return {"ok": True, "schema": SCHEMA, "url": url, "size_bytes": size,
+                "entry_count": len(members), "file_count": len(files),
+                "directory_count": len(members) - len(files),
+                "uncompressed_bytes": sum(row["size"] for row in files),
+                "members": members, "warnings": [], "provenance": provenance}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        # Do not leak absolute paths (including profile names) in a session-bound refusal.
+        detail = str(error) if isinstance(error, StoreError) else "Missing or malformed store metadata/files."
+        return {"ok": False, "schema": SCHEMA, "reason": "store_listing_refused", "detail": detail,
+                "provenance": provenance}
 
 
 class DownloadStore:

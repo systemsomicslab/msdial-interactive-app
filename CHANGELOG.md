@@ -4,6 +4,13 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.80] - Unreleased
+
+### Added
+- Read-only accession-store listings with archive lineage and verified, computed CRC32
+  keys where extracted members or nonarchive objects lack them. Invalid identities,
+  tombstones, changed metadata, unsafe paths and inconsistent inventories refuse.
+
 ## [0.5.79] - Unreleased
 
 ### Fixed
