@@ -10,6 +10,9 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 - Read-only accession-store listings with archive lineage and verified, computed CRC32
   keys where extracted members or nonarchive objects lack them. Invalid identities,
   tombstones, changed metadata, unsafe paths and inconsistent inventories refuse.
+- Optional metadata-only store previews (`compute_crc32=False`) retain missing
+  keys as blank/not_computed and report required versus actual CRC read bytes,
+  content-key completeness and whether object hashes were re-read.
 
 ## [0.5.79] - Unreleased
 

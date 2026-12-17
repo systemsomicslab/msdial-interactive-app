@@ -54,8 +54,8 @@ class StoreListingTests(unittest.TestCase):
         ds._write_json_atomic(self.store.index_path(key), index)
         return url, entry
 
-    def listing(self, url):
-        return ds.store_listing(self.root, "metabobank", "MTBKS220", url)
+    def listing(self, url, **kwargs):
+        return ds.store_listing(self.root, "metabobank", "MTBKS220", url, **kwargs)
 
     def snapshot(self):
         return {p.relative_to(self.root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns)
@@ -117,7 +117,105 @@ class StoreListingTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["members"][0]["crc32_source"], "computed")
         self.assertEqual(result["members"][0]["crc32"], f"{zlib.crc32(b'raw'):08X}")
+        self.assertEqual(result["provenance"]["required_crc32_bytes"], 3)
+        self.assertEqual(result["provenance"]["crc32_bytes_read"], 3)
+        self.assertTrue(result["provenance"]["complete_content_keys"])
         self.assertEqual(before, self.snapshot())
+
+    def metadata_preview(self, url):
+        original = Path.open
+
+        def metadata_only(path, *args, **kwargs):
+            if "/obj/" in path.as_posix() or "/t/" in path.as_posix():
+                raise AssertionError("Preview tried to open raw/archive bytes")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", metadata_only), mock.patch.object(
+            zlib, "crc32", side_effect=AssertionError("Preview attempted CRC computation")
+        ):
+            return self.listing(url, compute_crc32=False)
+
+    def test_tar_preview_denies_raw_open_and_reports_missing_keys(self):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as handle:
+            for name, data in [("sample.raw", b"raw"), ("other.raw", b"other")]:
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                handle.addfile(item, io.BytesIO(data))
+        url, _ = self.install(out.getvalue(), "sample.tar.gz", extract=True)
+        before = self.snapshot()
+        result = self.metadata_preview(url)
+        self.assertTrue(result["ok"], result)
+        for row in result["members"]:
+            self.assertEqual((row["crc32"], row["crc32_source"]), ("", "not_computed"))
+        self.assertEqual(result["provenance"]["required_crc32_bytes"], 8)
+        self.assertEqual(result["provenance"]["crc32_bytes_read"], 0)
+        self.assertFalse(result["provenance"]["complete_content_keys"])
+        self.assertFalse(result["provenance"]["object_hashes_verified"])
+        self.assertEqual(before, self.snapshot())
+
+    def test_nonarchive_preview_denies_raw_open_and_does_not_claim_hash_verification(self):
+        url, _ = self.install(b"raw")
+        before = self.snapshot()
+        result = self.metadata_preview(url)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["members"][0]["path"], "raw/sample.d/desktop.ini")
+        self.assertEqual((result["members"][0]["crc32"], result["members"][0]["crc32_source"]),
+                         ("", "not_computed"))
+        self.assertEqual(result["provenance"]["required_crc32_bytes"], 3)
+        self.assertEqual(result["provenance"]["crc32_bytes_read"], 0)
+        self.assertFalse(result["provenance"]["complete_content_keys"])
+        self.assertFalse(result["provenance"]["object_hashes_verified"])
+        self.assertEqual(before, self.snapshot())
+        complete = self.listing(url)
+        self.assertTrue(complete["ok"], complete)
+        self.assertTrue(complete["provenance"]["object_hashes_verified"])
+        self.assertTrue(complete["provenance"]["complete_content_keys"])
+        self.assertEqual(complete["provenance"]["crc32_bytes_read"], 3)
+
+    def test_preview_preserves_existing_crc_case_and_counts_only_missing_bytes(self):
+        url, entry = self.install(zip_bytes({"a.raw": b"raw", "b.raw": b"other"}), "sample.zip", extract=True)
+        existing = f"{zlib.crc32(b'raw'):08x}"
+        self.rewrite_listing(entry, lambda text: text.replace(existing.upper(), existing).replace(
+            f"{zlib.crc32(b'other'):08X}", ""))
+        result = self.metadata_preview(url)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["members"][0]["crc32"], existing)
+        self.assertNotIn("crc32_source", result["members"][0])
+        self.assertEqual(result["members"][1]["crc32"], "")
+        self.assertEqual(result["members"][1]["crc32_source"], "not_computed")
+        self.assertEqual(result["provenance"]["required_crc32_bytes"], 5)
+        self.assertFalse(result["provenance"]["complete_content_keys"])
+
+    def test_zero_byte_preview_does_not_invent_zero_crc(self):
+        url, _ = self.install(b"")
+        result = self.metadata_preview(url)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["members"][0]["crc32"], "")
+        self.assertEqual(result["provenance"]["required_crc32_bytes"], 0)
+        self.assertFalse(result["provenance"]["complete_content_keys"])
+
+    def test_preview_keeps_readiness_identity_and_inventory_validation(self):
+        url, entry = self.install()
+        for change in [dict(state="collected"), dict(sha256="f" * 64), dict(size_bytes=1), dict(urls=[])]:
+            ds._write_json_atomic(self.store.entry_path(entry["object_id"]), {**entry, **change})
+            self.assertFalse(self.metadata_preview(url)["ok"])
+        ds._write_json_atomic(self.store.entry_path(entry["object_id"]), entry)
+        obj = self.store.object_directory(entry["object_id"]) / "obj" / entry["name"]
+        before = obj.stat()
+        os.utime(obj, ns=(before.st_atime_ns, before.st_mtime_ns + 1000000))
+        self.assertFalse(self.metadata_preview(url)["ok"])
+
+    def test_preview_complete_existing_keys_and_boolean_keyword_contract(self):
+        url, _ = self.install(zip_bytes({"a.raw": b"raw"}), "sample.zip", extract=True)
+        result = self.metadata_preview(url)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["provenance"]["complete_content_keys"])
+        self.assertEqual(result["provenance"]["required_crc32_bytes"], 0)
+        self.assertEqual(result["provenance"]["crc32_bytes_read"], 0)
+        self.assertFalse(self.listing(url, compute_crc32="false")["ok"])
+        with self.assertRaises(TypeError):
+            ds.store_listing(self.root, "metabobank", "MTBKS220", url, False)
 
     def test_nested_archive_preserves_lineage_and_container(self):
         inner = zip_bytes({"sample.raw": b"raw"})

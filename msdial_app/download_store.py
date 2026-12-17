@@ -101,7 +101,7 @@ MAX_WINDOWS_PATH = 259
 MAX_WINDOWS_DIRECTORY_PATH = 247
 MEMBERS_HEADER = ("path", "size", "crc", "mtime_ns")
 _REPORTED_ITEMS = 50
-STORE_LISTING_VERSION = "1.0.0"
+STORE_LISTING_VERSION = "1.1.0"
 # What a collection writes into an entry, and what installing the object again clears.
 _COLLECTION_FIELDS = (
     "collected_at", "collected_under", "collected_bytes", "release_record", "collection_kept",
@@ -474,18 +474,26 @@ def _listing_integer(value: Any) -> int:
     return int(value)
 
 
-def store_listing(workspace_root: str | Path, repository: str, accession: str, url: str) -> dict[str, Any]:
+def store_listing(
+    workspace_root: str | Path, repository: str, accession: str, url: str, *, compute_crc32: bool = True,
+) -> dict[str, Any]:
     """Return deposit names/content keys, never bytes or local paths, without writing or locking.
 
     CRC-bearing archive listings read metadata only. Missing CRCs of extracted files read the
-    verified tree; nonarchives read and hash their object. Callers must budget those reads.
+    verified tree; nonarchives read and hash their object. With compute_crc32=False, missing
+    keys stay blank, marked not_computed; only metadata and file stats are read.
     A concurrent collection/replacement refuses rather than returning a partial listing.
     """
     from .archives import is_archive_name
     from .remote_archive import SCHEMA
 
-    provenance: dict[str, Any] = {"method": "download_store", "version": STORE_LISTING_VERSION}
+    provenance: dict[str, Any] = {
+        "method": "download_store", "version": STORE_LISTING_VERSION,
+        "crc32_bytes_read": 0, "complete_content_keys": False, "object_hashes_verified": False,
+    }
     try:
+        if not isinstance(compute_crc32, bool):
+            raise StoreError("compute_crc32 must be a bool.")
         store = DownloadStore(workspace_root, repository, accession)
         # Check the complete path, including accession/store ancestors, before opening metadata.
         anchor = Path(workspace_root).absolute()
@@ -561,12 +569,15 @@ def store_listing(workspace_root: str | Path, repository: str, accession: str, u
             digest, md5 = hashlib.sha256(), hashlib.md5()
             with path.open("rb") as handle:
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    provenance["crc32_bytes_read"] += len(chunk)
                     crc = zlib.crc32(chunk, crc)
                     if object_bytes:
                         digest.update(chunk)
                         md5.update(chunk)
             if object_bytes and (digest.hexdigest() != sha or md5.hexdigest() != entry["md5"].lower()):
                 raise StoreError("Object bytes disagree with their hashes.")
+            if object_bytes:
+                provenance["object_hashes_verified"] = True
             return f"{crc & 0xFFFFFFFF:08X}"
 
         members: list[dict[str, Any]] = []
@@ -609,7 +620,9 @@ def store_listing(workspace_root: str | Path, repository: str, accession: str, u
                 crc = row["crc32"]
                 if crc and not re.fullmatch(r"[0-9a-fA-F]{8}", crc):
                     raise StoreError("Invalid archive member CRC32.")
-                row["crc32"] = crc.upper()
+                row["crc32"] = crc.upper() if compute_crc32 else crc
+                if not crc and not compute_crc32:
+                    row["crc32_source"] = "not_computed"
                 if row["type"] == "file" and row["disposition"] == "extracted":
                     relative = f"t/{path}".casefold()
                     item = inventory.get(relative)
@@ -665,13 +678,16 @@ def store_listing(workspace_root: str | Path, repository: str, accession: str, u
             relative = _listing_relative("/".join(parts[positions[0] + 1:]))
             if any(p.startswith("t/") for p in inventory) or entry.get("tree"):
                 raise StoreError("Nonarchive object has an unexpected extraction tree.")
-            members = [{"path": relative, "size": size, "crc32": computed(obj["path"], object_bytes=True),
-                        "crc32_source": "computed", "archive": "", "depth": 0,
+            members = [{"path": relative, "size": size, "crc32": "",
+                        "crc32_source": "not_computed", "archive": "", "depth": 0,
                         "type": "file", "disposition": "extracted", "is_directory": False}]
+            missing_keys.append((members[0], obj["path"]))
 
         # Only after all listing rows validate may missing keys cause tree-byte reads.
-        for row, path in missing_keys:
-            row.update(crc32=computed(path), crc32_source="computed")
+        provenance["required_crc32_bytes"] = sum(row["size"] for row, _ in missing_keys)
+        if compute_crc32:
+            for row, path in missing_keys:
+                row.update(crc32=computed(path, object_bytes=not is_archive_name(name)), crc32_source="computed")
         for path, before in stats.items():
             after = _listing_file(root, path.relative_to(root).as_posix()).stat()
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
@@ -681,6 +697,7 @@ def store_listing(workspace_root: str | Path, repository: str, accession: str, u
             if _listing_file(root, relative).read_bytes() != before:
                 raise StoreError("Store metadata changed during listing.")
         files = [row for row in members if row["type"] == "file"]
+        provenance["complete_content_keys"] = all(bool(row["crc32"]) for row in files)
         return {"ok": True, "schema": SCHEMA, "url": url, "size_bytes": size,
                 "entry_count": len(members), "file_count": len(files),
                 "directory_count": len(members) - len(files),
