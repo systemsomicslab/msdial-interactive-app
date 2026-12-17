@@ -4,6 +4,27 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.77] - Unreleased
+
+### Added
+- A revised, approved post-preflight triage can assign DDA, SWATH or AIF to individual read-Unknown
+  inputs with confirmed MS2. Each decision binds the exact relative input path, kept archive member,
+  ancestral question and named person's review-log answer. The default remains exclusion of Unknown.
+- Dispositions and per-file records retain the rule, person-answer basis and answer evidence; the
+  analysis CSV carries the processing Console acquisition type. Typed headers and MS1-only inputs cannot
+  be overridden. A refused decision holds the whole unit; split children retain only their admitted
+  decisions without rewriting raw-header MS2 evidence. Structured whole-unit acceptance binds the
+  displayed file/type mapping and its hash; free text alone cannot authorize a revised mapping.
+  Newer acquisition answers supersede old consent. Early exclusions of an accepted input (including
+  mobility, missing vendor companions and conversion requirements) hold the complete unit as well.
+- Single-CE AIF retains `single_ce_aif_as_swath_2026_10_07`: header-typed and person-decided AIF
+  both run as SWATH with MS2 deconvolution amplitude cutoff 0. Person acquisition evidence stays AIF,
+  separate from `console_processing_basis` and the processing `console_acquisition_type`.
+  The agent advertises `campaign_person_decided_acquisition`; the runner probes the code's
+  `PERSON_DECIDED_ACQUISITION_CAPABILITY` module marker, not the agent capability list.
+  Multi-CE (including mixed single/multi-CE units) retains #825
+  and the unchanged #106 cutoff rule/factor. DDA/SWATH are not reclassified by CE count.
+
 ## [0.5.76] - Unreleased
 
 ### Fixed
