@@ -68,6 +68,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from .campaign_authorization import CampaignAuthorization, CampaignAuthorizationError, load_campaign_authorization
 from .process_liveness import process_created_at, process_is_alive
 from .diagnostic_paths import extended_path
+from .archive_placement import mapped_member
 
 
 STORE_DIRECTORY = "_dl"
@@ -1292,6 +1293,7 @@ class DownloadStore:
         if data_root == self.root or self.root in data_root.parents:
             raise StoreError("A unit tree must never lie inside the download store.")
         pairs: list[tuple[Path, str]] = []
+        member_paths: dict[int, Mapping[str, str | None]] = {}
         objects: list[tuple[str, str]] = []
         for placement in placements:
             url = str(placement.get("url") or "")
@@ -1318,6 +1320,10 @@ class DownloadStore:
                 source = self.object_directory(object_id) / "obj" / entry["name"]
             else:
                 raise StoreError(f"Unknown placement source {source_kind!r}.")
+            if placement.get("member_paths"):
+                if source_kind != "tree":
+                    raise StoreError("Only an extraction tree can have member placements.")
+                member_paths[len(pairs)] = placement["member_paths"]
             pairs.append((source, str(placement.get("target") or "")))
             objects.append((url, object_id))
         try:
@@ -1331,6 +1337,7 @@ class DownloadStore:
                 same_content=same_content,
                 placed=placed,
                 copy_instead=copy_instead,
+                member_paths=member_paths,
             )
         except MaterializationCollision as error:
             for url, _object_id in objects:
@@ -1645,6 +1652,7 @@ def materialize_unit_tree(
     same_content: Callable[[Path, Path], bool] | None = None,
     placed: dict[str, dict[str, Any]] | None = None,
     copy_instead: Callable[[Path], bool] | None = None,
+    member_paths: Mapping[int, Mapping[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     """Build real directories under `data_root` with one hardlink per source file.
 
@@ -1683,7 +1691,7 @@ def materialize_unit_tree(
         if same_content is None:
             return False
         try:
-            return os.path.samefile(left, right) or bool(same_content(left, right))
+            return os.path.samefile(extended_path(left), extended_path(right)) or bool(same_content(left, right))
         except OSError:
             return False
 
@@ -1717,15 +1725,26 @@ def materialize_unit_tree(
     for index, (source_value, target_value) in enumerate(pairs):
         source = Path(source_value)
         target = _relative_target(target_value)
-        details = os.lstat(source)
+        paths = (member_paths or {}).get(index, {})
+        for before, after in paths.items():
+            _relative_target(before)
+            if after is not None:
+                _relative_target(after)
+        details = os.lstat(extended_path(source))
         if _is_link_like(details):
             raise StoreError(f"Store sources must not be links or reparse points: {source}")
         if stat.S_ISDIR(details.st_mode):
-            if target.parts:
+            if target.parts and not paths:
                 claim_directory(target, source)
             for directory, file_path in _walk_tree(source):
-                relative = target.joinpath(*(directory or file_path).relative_to(source).parts)
+                member = (directory or file_path).relative_to(source).as_posix()
+                mapped = mapped_member(member, paths, target.as_posix() if target.parts else "")
+                if mapped is None:
+                    continue
+                relative = _relative_target(mapped)
                 if directory is not None:
+                    if any(key.casefold().startswith(member.casefold() + "/") for key in paths):
+                        continue  # Files claim only the ancestors still needed after relocation.
                     claim_directory(relative, source)
                 else:
                     claim_file(relative, file_path, index)
@@ -1742,7 +1761,7 @@ def materialize_unit_tree(
         if os.path.lexists(destination):
             if destination.is_dir() or _is_link_like(os.lstat(destination)):
                 collisions.append({"path": relative.as_posix(), "kind": "exists_as_other_type"})
-            elif not os.path.samefile(source, destination):
+            elif not os.path.samefile(extended_path(source), destination):
                 if same(source, destination):
                     kept_existing.add(folded)
                 else:
@@ -1788,7 +1807,7 @@ def materialize_unit_tree(
 
     for source, relative, index in sorted(files.values(), key=lambda item: item[1].as_posix()):
         destination = root.joinpath(*relative.parts)
-        size = source.stat().st_size
+        size = os.stat(extended_path(source)).st_size
         logical += size
         if relative.as_posix().casefold() in kept_existing:
             kept_bytes += size
@@ -1800,18 +1819,18 @@ def materialize_unit_tree(
             note(relative, source, index, "present")
             continue
         if copy_instead is not None and copy_instead(source):
-            copy(source, destination)
+            copy(Path(extended_path(source)), destination)
             copied += 1
             copied_bytes += size
             protected.append(relative.as_posix())
             note(relative, source, index, "copied")
             continue
         try:
-            link(source, destination)
+            link(Path(extended_path(source)), destination)
         except FileExistsError:
             raise
         except OSError as error:
-            copy(source, destination)
+            copy(Path(extended_path(source)), destination)
             copied += 1
             copied_bytes += size
             fallbacks.append(

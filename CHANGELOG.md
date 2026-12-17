@@ -4,6 +4,21 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.79] - Unreleased
+
+### Fixed
+- Shortening is limited to directory containers, never individual Thermo `.raw` files.
+  Explicit directory entries cannot omit kept descendants. Exceptional cross-archive
+  source collisions refuse rather than choosing another archive's bytes.
+
+- Omitted cross-archive containers and natural collisions with short-folder namespaces refuse.
+  Listed/nested archive declarations retain the conservative path_too_long refusal.
+- Kept vendor containers whose natural archive placement exceeds Console path limits are placed
+  whole under short folders, including their method folders. Overlong non-kept members may be
+  omitted with a provenance record. The archive/member-to-placement map is used by CSV attribution,
+  curated-selection reconciliation and archive provenance. Normal placements and provenance stay
+  unchanged; final paths still require files at most 259 and directories at most 247 characters.
+
 ## [0.5.78] - Unreleased
 
 ### Fixed
