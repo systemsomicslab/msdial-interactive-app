@@ -686,6 +686,41 @@ class GuardTests(_Workspace):
 
 
 class NestedAndContainerTests(_Workspace):
+    def test_nested_plain_mode_keeps_boundary_lengths_and_plain_arguments(self) -> None:
+        validate = archives.validate_listing
+        seen = []
+
+        def check(members, bases=(), **options):
+            bases = list(bases)
+            seen.extend(str(base) for base in bases)
+            return validate(members, bases, **options)
+
+        # The nested work base is destination/n/~1.partial. Exercise the old 255-259 boundary.
+        for length in range(255, 260):
+            dest = self.root / f"o{length}"
+            staging = dest.with_name(dest.name + ".partial")
+            name = "a" * (length - len(str(staging / "n" / "~1.partial")) - 1)
+            outer = _write_zip(self.root / "outer.zip", [("n/inner.zip", _zip_bytes([(name, b"x")]))])
+            with patch.object(archives, "validate_listing", side_effect=check):
+                extract_archive(outer, dest)
+            self.assertEqual(b"x", (dest / "n" / "inner" / name).read_bytes())
+            archives._remove_tree(dest)
+        self.assertTrue(seen)
+        self.assertTrue(all(not base.startswith("\\\\?\\") for base in seen))
+
+    @needs_sevenzip
+    def test_nested_sevenzip_arguments_are_plain_outside_long_mode(self) -> None:
+        inner = self.root / "inner.7z"
+        source = self.root / "data.txt"
+        source.write_bytes(b"nested")
+        subprocess.run([str(SEVENZIP), "a", str(inner), str(source)], check=True, capture_output=True)
+        outer = _write_zip(self.root / "outer.zip", [("n/inner.7z", inner.read_bytes())])
+        record = extract_archive(outer, self.root / "out", sevenzip=inspect_sevenzip(SEVENZIP))
+        nested = record["nested"][0]
+        for key in ("argv", "listing_argv"):
+            self.assertTrue(nested[key])
+            self.assertFalse(any("\\\\?\\" in arg for arg in nested[key]), nested[key])
+
     def test_root_less_per_sample_containers_get_their_own_folder(self) -> None:
         for sample in ("A", "B"):
             _write_zip(self.root / f"{sample}.raw.zip",

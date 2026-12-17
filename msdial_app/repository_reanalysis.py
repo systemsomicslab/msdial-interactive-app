@@ -3455,10 +3455,9 @@ class _StoreLease:
         object_id = str(download["cache_object_id"])
 
         def extract(obj: Path, staging: Path) -> dict[str, Any]:
-            # extract_archive builds its own staging beside a destination that must not exist yet, and holds
-            # every member path to MAX_PATH under that staging: so it extracts to the shortest name the
-            # object's directory can give, x, whose staging is x.partial, and the tree is then moved to where
-            # the store expects it. The member listing is left beside the tree, in the object's directory.
+            # The store may hold members the Console cannot open at this location. Extract with extended
+            # targets; final unit placement still checks the Console limits. Keep the short staging name
+            # and leave the member listing beside the tree, in the object's directory.
             short = staging.parent / "x"
             if os.path.lexists(short):
                 unlink_tree(short)  # verified and not moved when an earlier extraction stopped
@@ -3469,8 +3468,9 @@ class _StoreLease:
                 archive_sha256=sha256,
                 listing_directory=staging.parent,
                 limits=LEASE_EXTRACTION_LIMITS,
+                allow_long_paths=True,
             )
-            os.replace(short, staging)
+            os.replace(extended_path(short, always=True), extended_path(staging, always=True))
             return record
 
         name = Path(str(download.get("cache_object_path") or download.get("path") or "")).name

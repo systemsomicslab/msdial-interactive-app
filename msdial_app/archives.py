@@ -14,8 +14,10 @@ Three findings shape it.
 validated here, for every format and every reader, before anything is written, and one unsafe
 name refuses the whole archive: traversal, drive and UNC paths, ':' (an alternate data stream on
 NTFS), Windows device names, trailing dots and spaces, names that collide up to case, links and
-reparse points, encrypted members, names that are not valid Unicode, and paths the .NET Framework
-Console could not open (LongPathsEnabled is 0, so 259 characters for a file and 247 for a folder).
+reparse points, encrypted members and names that are not valid Unicode. Direct extraction also
+enforces the Console limits (259 characters for a file and 247 for a folder). The download store
+opts into extended targets instead: its verified tree is not opened by the Console, and final
+unit placement applies the Console limits independently. LongPathsEnabled need not change.
 What an operating system adds when it packs a folder (__MACOSX/, .DS_Store, '._' AppleDouble
 files, Thumbs.db) is validated like any member and then dropped, with a record of what went.
 
@@ -58,6 +60,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
+
+from .diagnostic_paths import extended_path
 
 
 EXTRACTION_SCHEMA = "msdial-archive-extraction.v1"
@@ -1456,6 +1460,7 @@ def _existing_ancestor(path: Path) -> Path:
 
 def _remove_tree(path: Path) -> None:
     """Remove a tree this module created, clearing read-only attributes 7-Zip may have restored."""
+    path = Path(extended_path(path, always=True))
     if not os.path.lexists(path):
         return
 
@@ -1474,7 +1479,7 @@ def _remove_tree(path: Path) -> None:
 
 def _tree_bytes(root: Path) -> int:
     total = 0
-    stack = [str(root)]
+    stack = [extended_path(root, always=True)]
     while stack:
         try:
             with os.scandir(stack.pop()) as entries:
@@ -1530,14 +1535,16 @@ def _xz_has_check(path: Path) -> bool:
     return decompressor.check not in (lzma.CHECK_NONE, lzma.CHECK_UNKNOWN)
 
 
-def _member_target(root: Path, path: str) -> Path:
-    return root.joinpath(*path.split("/"))
+def _member_target(root: Path, path: str, *, allow_long_paths: bool = False) -> Path:
+    target = root.joinpath(*path.split("/"))
+    return Path(extended_path(target, always=True)) if allow_long_paths else target
 
 
 def _verify_tree(
     root: Path, files: dict[str, int], directories: Iterable[str], label: str
 ) -> dict[str, int]:
     """Compare the tree under root with the expected files (casefolded path -> size)."""
+    root = Path(extended_path(root, always=True))
     found_files: dict[str, int] = {}
     found_directories: set[str] = set()
     for current, dirnames, filenames in os.walk(root):
@@ -1600,12 +1607,14 @@ class _Extraction:
         sevenzip_setting: str | None,
         reader: str,
         outer_bytes: int,
+        allow_long_paths: bool = False,
     ) -> None:
         self.limits = limits
         self.free_bytes = free_bytes
         self.sevenzip = sevenzip
         self.sevenzip_setting = sevenzip_setting
         self.reader = reader
+        self.allow_long_paths = allow_long_paths
         self.outer_bytes = max(1, outer_bytes)
         self.members = 0
         self.expanded = 0
@@ -1705,12 +1714,14 @@ class _Extraction:
         kind = listing.detection.kind
         members = listing.members
         rejected = validate_listing(
-            members, bases, max_path_length=self.limits.max_path_length,
+            members, () if self.allow_long_paths else bases, max_path_length=self.limits.max_path_length,
             max_directory_length=self.limits.max_directory_length,
             sizes_known=kind not in STREAM_KINDS,
         )
         if rejected:
             raise _refusal(rejected, label)
+        if self.allow_long_paths:
+            work = Path(extended_path(work, always=True))
         declared = sum(max(0, member.size) for member in members if not member.is_dir)
         self.admit(len(members), declared, depth, work, label)
         work.mkdir(parents=True)
@@ -1933,7 +1944,7 @@ def _expand_nested(context: _Extraction, staging: Path, records: dict[str, dict[
                 {"path": row["path"], "reason": "inside_vendor_container"}
             )
             continue
-        archive = _member_target(staging, row["path"])
+        archive = _member_target(staging, row["path"], allow_long_paths=context.allow_long_paths)
         try:
             detection = detect_archive(archive)
         except ArchiveError as error:
@@ -2031,6 +2042,7 @@ def extract_archive(
     sevenzip_setting: str | None = None,
     reader: str = "auto",
     nested: bool = True,
+    allow_long_paths: bool = False,
 ) -> dict[str, Any]:
     """Extract an archive into destination, which must not exist, and return its provenance record.
 
@@ -2041,6 +2053,10 @@ def extract_archive(
     destination nor the staging directory behind, whatever went wrong: an unexpected exception is
     wrapped as extraction_failed, and one that is not an Exception (an interrupt) still clears the
     staging directory on its way out.
+
+    The download store opts into allow_long_paths: its tree is not a Console input. Validated
+    names are written and verified using Windows extended targets, without changing the reader.
+    Other callers retain the Console path limits. No other listing guard is relaxed.
     """
     archive = Path(archive).absolute()
     destination = Path(destination).absolute()
@@ -2061,7 +2077,7 @@ def extract_archive(
         destination.parent.mkdir(parents=True, exist_ok=True)
         context = _Extraction(
             limits, free_bytes or _free_bytes, sevenzip, sevenzip_setting, reader,
-            archive.stat().st_size,
+            archive.stat().st_size, allow_long_paths,
         )
         detection = detect_archive(archive)
         if detection is None:
@@ -2116,7 +2132,7 @@ def extract_archive(
                 "sha256": _write_members_tsv(context.rows, tsv),
                 "rows": len(context.rows),
             }
-        os.replace(staging, destination)
+        os.replace(extended_path(staging, always=True), extended_path(destination, always=True))
         finished = True
     except ArchiveError:
         raise
