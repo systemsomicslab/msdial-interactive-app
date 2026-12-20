@@ -961,6 +961,8 @@ def _project_from_analysis_unit_handoff(
     accession: str = "",
     *,
     convert_mzxml: bool = False,
+    campaign_authorization_path: str = "",
+    raw_retention_policy: str | None = None,
     curated_selection: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """A Catalog handoff as the project the download tools judge.
@@ -1152,6 +1154,15 @@ def _project_from_analysis_unit_handoff(
         # a workspace of its own; the Catalog's unit id stays in catalog_handoff and in the record.
         project["analysis_unit_id"] = curated["key"]
         project["repository_metadata"]["curated_selection"] = curated["provenance"]
+    from . import campaign_separation
+
+    decision = campaign_separation.resolve(
+        handoff, project["analysis_unit_id"], campaign_authorization_path, raw_retention_policy
+    )
+    if decision:
+        project["repository_metadata"][campaign_separation.RESULT] = decision
+        project["separation"] = "LC-MS"
+        project["acquisition_mode"] = "Unknown"
     from .repository_reanalysis import EligibilityPolicy, evaluate_eligibility, project_from_dict
 
     typed = evaluate_eligibility(
@@ -1369,6 +1380,8 @@ def _repository_inspection(
             analysis_unit_handoff,
             repository,
             accession,
+            campaign_authorization_path=campaign_authorization_path,
+            raw_retention_policy=raw_retention_policy,
             convert_mzxml=_campaign_converts_mzxml(
                 campaign_authorization_path, _curated_unit_key(analysis_unit_handoff, curated), raw_retention_policy
             ),
@@ -2285,6 +2298,8 @@ def msdial_repository_batch_plan(
             )
             project, workspace = _project_from_analysis_unit_handoff(
                 handoff,
+                campaign_authorization_path=campaign_authorization_path,
+                raw_retention_policy=raw_retention_policy,
                 convert_mzxml=_campaign_converts_mzxml(
                     campaign_authorization_path, _curated_unit_key(handoff, curated), raw_retention_policy
                 ),
