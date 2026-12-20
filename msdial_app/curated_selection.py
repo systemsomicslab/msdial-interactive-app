@@ -1190,14 +1190,18 @@ def apply_curated_selection(
         request_for_members,
         resolve_triage_request,
     )
+    from . import person_reassignment
 
     try:
         evidence_dir = Path(str(record["path"])).parent if record and record.get("path") else Path(triage_path).parent
         person_request = resolve_triage_request(triage, triage_sha256, evidence_dir)
         if child is not None:
             person_request = request_for_members(person_request, [str(r["member_path"]) for r in [*kept, *added]])
-    except (ValueError, OSError, KeyError, StopIteration) as error:
-        raise CuratedSelectionError(CURATED_SELECTION_INVALID, f"Person acquisition decision: {error}") from error
+        reassignment = person_reassignment.resolve_triage_request(triage, triage_sha256, evidence_dir)
+        if child is not None:
+            reassignment = person_reassignment.request_for_members(reassignment, [str(r["member_path"]) for r in kept])
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, StopIteration) as error:
+        raise CuratedSelectionError(CURATED_SELECTION_INVALID, f"Person-scoped triage decision: {error}") from error
 
     approved = False
     approval: dict[str, Any] = {}
@@ -1229,6 +1233,11 @@ def apply_curated_selection(
             raise CuratedSelectionError(
                 CURATED_SELECTION_NOT_APPROVED,
                 "The person acquisition request differs from the one frozen in the approved campaign manifest.",
+            )
+        if reassignment != (selection or {}).get(person_reassignment.REQUEST_FIELD):
+            raise CuratedSelectionError(
+                CURATED_SELECTION_NOT_APPROVED,
+                "The person member reassignment differs from the one frozen in the approved campaign manifest.",
             )
         if approved_record and approved_record != str((record or {}).get("sha256") or ""):
             raise CuratedSelectionError(
@@ -1445,6 +1454,7 @@ def apply_curated_selection(
         **({"rationale": triage["rationale"]} if triage.get("rationale") else {}),
         "standing": "accepted_decision" if approved else "model_inference",
         **({REQUEST_FIELD: person_request} if person_request else {}),
+        **({person_reassignment.REQUEST_FIELD: reassignment} if reassignment else {}),
         "applied_by": {"msdial_interactive_version": interactive_version or __version__},
     }
     return {
@@ -1489,6 +1499,78 @@ def curated_block(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
     metadata = project.get("repository_metadata") if isinstance(project.get("repository_metadata"), dict) else {}
     block = metadata.get("curated_selection")
     return block if isinstance(block, dict) else None
+
+
+def reassigned_inputs(manifest: Mapping[str, Any], rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Exact inputs whose approved selection and original person evidence settle a name dispute.
+
+    Frozen provenance alone is not authority: resolve the original question, log and
+    revision again. No field is inferred from the answer's prose or a filename.
+    """
+    from . import person_reassignment as contract
+    block = curated_block(manifest)
+    request = (block or {}).get(contract.REQUEST_FIELD)
+    if request is None:
+        return {}
+    claims = contract.validate_request(request, str(block.get("triage_sha256") or ""))
+    if block.get("standing") != "accepted_decision" or not block.get("manifest_digest"):
+        raise ValueError("A member reassignment requires the approved campaign selection")
+    project = manifest.get("project") or {}
+    if (project.get("analysis_unit_id") != block.get("analysis_unit_key")
+            or request.get("unit_id") != block.get("catalog_analysis_unit_id")
+            or request.get("accession") != project.get("accession")):
+        raise ValueError("The member reassignment is for another unit or accession")
+    triage, digest, path = load_triage(block.get("path") or "")
+    if digest != block.get("triage_sha256"):
+        raise ValueError("The member reassignment triage changed")
+    record = block.get("triage_record") or {}
+    directory = Path(record["path"]).parent if record.get("path") else path.parent
+    resolved = contract.resolve_triage_request(triage, digest, directory)
+    kept = block.get("rows_kept") or []
+    if block.get("child_key"):
+        resolved = contract.request_for_members(resolved, [r["member_path"] for r in kept])
+    if resolved != request:
+        raise ValueError("The frozen member reassignment no longer matches its original evidence")
+    lineage = {
+        _file_key(str(r.get("path") or "")): r
+        for r in (manifest.get("input_lineage") or {}).get("rows") or []
+        if isinstance(r, dict)
+    }
+    declarations = project.get("analysis_inputs") or []
+    result = {}
+    for row in rows:
+        index = row.get("sample_row_index")
+        if type(index) is not int or not 0 <= index < len(kept):
+            continue
+        selected = kept[index]
+        applicable = [claim for claim in claims.values() if claim["row_index"] == selected.get("row_index")]
+        if not applicable:
+            continue
+        if len(applicable) != 1:
+            raise ValueError("Ambiguous member reassignment row")
+        claim = applicable[0]
+        key = contract.member_key(claim["archive"], claim["member_path"])
+        if contract.member_key(selected.get("archive"), selected.get("member_path")) != key:
+            raise ValueError("The selected archive/member differs from its person-decided assignment")
+        if any(selected.get(k) != claim.get(k) for k in ("row_index", "sample_id", "role", "ion_mode", "chromatography")):
+            raise ValueError("The selected member differs from its person-decided assignment")
+        if str(project.get("ion_mode") or "").casefold() != str(claim["ion_mode"]).casefold():
+            raise ValueError("The member reassignment polarity differs from the run")
+        from .repository_reanalysis import project_from_dict, unit_chromatography
+        if unit_chromatography(project_from_dict(project)).casefold() != claim["chromatography"].casefold():
+            raise ValueError("The member reassignment chromatography differs from the run")
+        matching = [d for d in declarations if _member_key(d.get("path")) == _member_key(claim["member_path"])]
+        if (len(matching) != 1 or contract.member_key(matching[0].get("archive"), matching[0].get("path")) != key
+                or matching[0].get("sample_id") != claim["sample_id"]):
+            raise ValueError("The member reassignment lacks one exact approved input declaration")
+        original = lineage.get(_file_key(str(row.get("input_path") or ""))) or {}
+        if (original.get("selected_by") != "curated_selection"
+                or original.get("triage_row_index") != claim["row_index"]
+                or _member_key(original.get("triage_member_path")) != _member_key(claim["member_path"])
+                or row.get("sample_id") != claim["sample_id"]):
+            continue
+        result[str(row["input_path"])] = claim
+    return result
 
 
 def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) -> None:

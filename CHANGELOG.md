@@ -4,6 +4,17 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.81] - Unreleased
+
+- Honor an exact member reassignment from a recorded person's answer to a scoped
+  name-token dispute, without weakening the attribution lease globally. The
+  original v2 question, hash-chained answer, answer-caused revision, selected
+  archive/member and sibling exclusion must agree. Campaign approval freezes
+  the same request; attribution rechecks original evidence and exact input
+  lineage. Missing, stale, altered or unrelated evidence does not waive refusal.
+- Preserve source names and metadata, raw-header reconciliation, sample coverage
+  thresholds and all other attribution refusals. No campaign is started or repinned.
+
 ## [0.5.80] - Unreleased
 
 ### Added

@@ -78,6 +78,7 @@ from .raw_metadata_preflight import (
 )
 from .reader_created import container_members, reader_created_files, reader_created_names
 from .person_acquisition import CAPABILITY as PERSON_DECIDED_ACQUISITION_CAPABILITY
+from .person_reassignment import CAPABILITY as PERSON_MEMBER_REASSIGNMENT_CAPABILITY
 
 try:
     import msvcrt
