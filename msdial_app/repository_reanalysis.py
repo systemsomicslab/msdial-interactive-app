@@ -78,6 +78,7 @@ from .raw_metadata_preflight import (
 )
 from .reader_created import container_members, reader_created_files, reader_created_names
 from .person_acquisition import CAPABILITY as PERSON_DECIDED_ACQUISITION_CAPABILITY
+from .campaign_separation import CAPABILITY as PERSON_DECIDED_SEPARATION_CAPABILITY
 from .person_reassignment import CAPABILITY as PERSON_MEMBER_REASSIGNMENT_CAPABILITY
 
 try:
@@ -1832,6 +1833,10 @@ def create_download_lease(
     (download_failure.stage), and a unit that has nothing to extract records the same stages with
     nothing done in extract.
     """
+    from . import campaign_separation
+
+    if campaign_separation.RESULT in project.repository_metadata:
+        campaign_separation.validate_lease(project.as_dict(), campaign_authorization, raw_retention_policy)
     downloadable = project.eligible or (
         allow_preflight and project.selection_status == "raw_metadata_required"
     )
@@ -6508,6 +6513,15 @@ def preflight_campaign(
     authorization = load_campaign_authorization(campaign_authorization_path)
     if authorization is not None:
         unit, parent = unit_identity(manifest)
+        from . import campaign_separation
+
+        decision = campaign_separation.recorded(manifest)
+        if decision and (decision["authorization_sha256"] != authorization.sha256
+                         or decision["manifest_digest"] != authorization.manifest_digest
+                         or decision["approval_id"] != authorization.approval_id
+                         or decision["campaign_id"] != authorization.campaign_id):
+            raise CampaignAuthorizationError(["person_separation_authorization_mismatch"],
+                                             ["The preflight approval differs from the IC decision approval."])
         verdict = authorization.check(unit, 4, parent_unit_id=parent)
         if not verdict["valid"]:
             raise CampaignAuthorizationError(verdict["codes"], verdict["reasons"])
@@ -9017,6 +9031,8 @@ def _split_unit_locked(manifest_path: Path) -> dict[str, Any]:
             "excluded" if project["exclusion_reasons"] else "raw_metadata_required"
         )
 
+        from . import campaign_separation
+
         part_manifest = {
             "schema": parent.get("schema", "msdial-public-reanalysis-run.v1"),
             "created_at": now,
@@ -9025,6 +9041,8 @@ def _split_unit_locked(manifest_path: Path) -> dict[str, Any]:
             "split_from": {
                 "manifest_path": str(manifest_path),
                 "analysis_unit_id": plan["analysis_unit_id"],
+                **({"separation_crossing": campaign_separation.download_crossing(parent)}
+                   if campaign_separation.RESULT in (project.get("repository_metadata") or {}) else {}),
                 "split_by": "raw_header_acquisition_mode" if label == part["acquisition_mode"] else "raw_header_split_key",
                 "acquisition_mode": part["acquisition_mode"],
                 # What the parent's repository record declared (decide_disposition holds a part to it where it

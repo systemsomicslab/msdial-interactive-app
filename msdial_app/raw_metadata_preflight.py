@@ -1311,11 +1311,14 @@ def _entry_flag(entry: Mapping[str, Any], name: str, level: int) -> bool | None:
 def declared_technical(project: Mapping[str, Any] | None) -> dict[str, Any]:
     """The four technical facts a unit's repository record declares, as the disposition reads them."""
     project = project or {}
+    from .campaign_separation import RESULT
+
+    separation = "Unknown" if RESULT in (project.get("repository_metadata") or {}) else project.get("separation")
     untargeted = project.get("untargeted")
     return {
         "acquisition_mode": str(project.get("acquisition_mode") or "Unknown"),
         "ion_mode": str(project.get("ion_mode") or "Unknown"),
-        "separation": str(project.get("separation") or "Unknown"),
+        "separation": str(separation or "Unknown"),
         "untargeted": untargeted if isinstance(untargeted, bool) else None,
     }
 
@@ -1474,6 +1477,14 @@ def _decide_disposition_from_headers(
     summary = mapping(preflight.get("summary"))
     coverage = mapping(summary.get("coverage"))
     declared = dict(declared or preflight.get("declared") or declared_technical(manifest.get("project")))
+    from . import campaign_separation
+
+    separation_record = None
+    separation_refused = False
+    try:
+        separation_record = campaign_separation.recorded(manifest)
+    except (ValueError, TypeError, AttributeError):
+        separation_refused = True
     declared_source = declaration_source(manifest, declared)
     parent_mode = str(parent_declared if parent_declared is not None else split_parent_declared_mode(manifest)).strip()
     identity = dict(extractor or preflight.get("extractor") or {})
@@ -1585,6 +1596,7 @@ def _decide_disposition_from_headers(
             },
             "declared": declared,
             "declared_acquisition_source": declared_source,
+            **({campaign_separation.RESULT: separation_record} if separation_record else {}),
             **({"split_parent_declared_acquisition_mode": parent_mode} if parent_mode else {}),
             "declared_vs_header": disagreements[:50],
             "detail": detail,
@@ -1726,10 +1738,23 @@ def _decide_disposition_from_headers(
         return result("skip")
 
     # Scope that the repository record decides for the whole unit.
+    if separation_refused or (separation_record and (
+            declared.get("separation") != "Unknown" or person_request is not None
+            or (not manifest.get("split_from") and declared.get("acquisition_mode") != "Unknown"))):
+        reasons.append("person_separation_decision_refused")
+        return result("skip", hold=True)
     separation = str(declared.get("separation") or "Unknown")
     observed = {
         _SEPARATION_NAMES.get(str(item), "Unknown") for item in summary.get("observed_separations") or []
     }
+    if separation_record:
+        # A partial summary must not conceal a contradictory individual header.
+        values = [*(summary.get("observed_separations") or []), summary.get("separation")]
+        values.extend(mapping(entry).get("separation") for entry in summary.get("per_file") or [])
+        for value in values:
+            name = str(value.get("value") if isinstance(value, Mapping) else value)
+            if name in _SEPARATION_NAMES or name in _SEPARATION_NAMES.values():
+                observed.add(_SEPARATION_NAMES.get(name, name))
     observed.discard("Unknown")
     if separation not in {"LC-MS", "Unknown", ""}:
         reasons.append(f"separation_out_of_scope:{separation}")
@@ -1745,7 +1770,9 @@ def _decide_disposition_from_headers(
     if reasons:
         detail.append("The unit lies outside this campaign's untargeted LC-MS/MS scope.")
         return result("exclude")
-    if separation in {"Unknown", ""} and not observed:
+    if separation_record:
+        warn("separation_decided_by_person")
+    elif separation in {"Unknown", ""} and not observed:
         reasons.append("separation_unresolved")
         detail.append("Neither the repository record nor any header says how the samples were separated.")
         return result("skip")

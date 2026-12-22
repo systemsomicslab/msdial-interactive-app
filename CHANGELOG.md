@@ -4,6 +4,12 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.82] - Unreleased
+
+- Apply [campaign-authorized IC separation](docs/campaign-ic-separation.md) for eight
+  registered MB-POST units. Preserve the Catalog declaration and require raw header
+  acquisition evidence. No standalone separation override is available.
+
 ## [0.5.81] - Unreleased
 
 - Honor an exact member reassignment from a recorded person's answer to a scoped
