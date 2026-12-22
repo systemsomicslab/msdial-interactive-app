@@ -10,6 +10,7 @@ from .annotation_codes import ACQUIRED_SPECTRUM_ANNOTATION_CODE, IN_SILICO_ANNOT
 from .mztab_validation import validate_mztab_outputs
 from .diagnostic_paths import is_diagnostic_artifact
 from .person_acquisition import CAPABILITY as PERSON_DECIDED_ACQUISITION_CAPABILITY
+from .person_reassignment import CAPABILITY as PERSON_MEMBER_REASSIGNMENT_CAPABILITY
 
 
 HANDOFF_FILENAME = "datamining-handoff.json"
@@ -31,6 +32,7 @@ def summarize_jobs(
         "agent_api_version": "0.5",
         "capabilities": [
             PERSON_DECIDED_ACQUISITION_CAPABILITY,
+            PERSON_MEMBER_REASSIGNMENT_CAPABILITY,
             "guided_analysis_planning",
             "reusable_worksets",
             "single_file_peak_count_tuning",

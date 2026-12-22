@@ -116,6 +116,7 @@ from .curated_selection import (
     CURATED_SELECTION_REFUSALS,
     TRIAGE_HEADER_DISAGREEMENT,
     canonical_analysis_csv_sha256,
+    reassigned_inputs,
 )
 from .sample_grouping import file_type_for, propose_injection_order
 from .workflow import console_safe_text
@@ -1053,7 +1054,8 @@ def attribution_coverage(
     try:
         built = build_repository_analysis_rows(manifest)
         samples = [row for row in _unit_workspace(manifest).get("rows") or [] if isinstance(row, dict)]
-    except (KeyError, TypeError, ValueError, OSError) as error:
+        reassignments = {_file_key(path): claim for path, claim in reassigned_inputs(manifest, built["rows"]).items()}
+    except (KeyError, TypeError, AttributeError, ValueError, OSError) as error:
         if not typed.sample_metadata:
             record.update(reason="no_sample_rows", message=str(error) or type(error).__name__)
             return record
@@ -1081,6 +1083,7 @@ def attribution_coverage(
     blanks: list[int] = []
     declared: list[int] = []
     types: dict[int, str] = {}
+    reassigned_reasons: dict[int, str] = {}
     another_types: dict[int, str] = {}
     joined_rows = 0
     joined_refused: list[dict[str, Any]] = []
@@ -1167,6 +1170,12 @@ def attribution_coverage(
             ):
                 why = source
         if why:
+            if any(r.get("sample_row_index") == index and _file_key(str(r.get("input_path") or "")) in reassignments
+                   for r in built["rows"]):
+                reassigned_reasons[index] = why
+                types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
+                (blanks if types[index] == "Blank" else declared).append(index)
+                continue
             another_unit.append({"sample_row_index": index, "sample_id": sample_id, "reason": why})
             another_types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
             continue
@@ -1185,7 +1194,8 @@ def attribution_coverage(
     unattributed_counted = [kind for kind in unattributed if kind not in {"Blank", "QC"}]
     # The inputs no row of the unit's own declares: those the analysis CSV pairs with a row of another unit, and those
     # with no row at all but an unattributed blank or QC member of a unit-scoped archive (counted nowhere, as above).
-    another_reasons = {int(item["sample_row_index"]): str(item["reason"]) for item in another_unit}
+    another_reasons = {**reassigned_reasons,
+                       **{int(item["sample_row_index"]): str(item["reason"]) for item in another_unit}}
     own_rows = {*declared, *blanks}
     input_root = str(manifest.get("input_directory") or "")
     inputs_named = rows_name_files_by_polarity(typed)
@@ -1212,6 +1222,7 @@ def attribution_coverage(
     another_inputs = [
         row for row in built["rows"]
         if row.get("sample_row_index") is not None and int(row["sample_row_index"]) in another_reasons
+        and _file_key(str(row.get("input_path") or "")) not in reassignments
         and states_another_unit(row)
     ]
 
@@ -1283,6 +1294,12 @@ def attribution_coverage(
         inputs=inputs,
         rows_without_input=without[:_COVERAGE_LISTED],
         rows_without_input_count=len(without),
+        **({"person_member_reassignments": [
+            {"input": Path(path).name, "row_index": claim["row_index"], "member_path": claim["member_path"],
+             "archive": claim["archive"], "question_decision_id": claim["question_decision_id"],
+             "person_answer": claim["person_answer"]}
+            for path, claim in sorted(reassignments.items())
+        ]} if reassignments else {}),
     )
     if joined_rows:
         record["joined_raw_files"] = {
