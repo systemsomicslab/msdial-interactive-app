@@ -111,6 +111,39 @@ class ReassignmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scoped dispute flag"):
             self.resolve()
 
+    def revise_again(self, seq, field="answer to name_token_disputed"):
+        old = self.digest
+        self.doc = dict(self.doc, note="revised", rows=[dict(self.row, evidence=[dict(source="person", field=f) for f in
+                                                               ([field] if isinstance(field, str) else field)]),
+                                        self.doc["rows"][1]])
+        self.digest = self.save("u.r5", self.doc)
+        self.append("revision", supersedes=old, new_decision_id=self.digest, cause=dict(kind="person_answer", seq=seq))
+
+    def test_a_later_answer_on_the_ready_payload_is_never_passed_over(self):
+        cite = lambda *numbers: [f"{CODE} (review log entry {n})" for n in numbers]
+        self.build()
+        again = len(self.log.read_text(encoding="utf-8").splitlines()) + 1
+        # The dispute is a flag on a ready payload, not a question, and the person may still answer it there.
+        self.append("person_answer", decision_id=self.digest, question_code=CODE, channel="conversation",
+                    by="Synthetic", answer="Synthetic second answer")
+        with self.assertRaisesRegex(ValueError, "did not cause"):
+            self.resolve()
+        for field, passes in (("answer to name_token_disputed", True), (cite(again), True), (cite(1, again), True),
+                              (cite(1), False), (cite(again, 2), False)):
+            with self.subTest(field=field):
+                if self.log.exists():
+                    self.build()
+                    self.append("person_answer", decision_id=self.digest, question_code=CODE, channel="conversation",
+                                by="Synthetic", answer="Synthetic second answer")
+                self.revise_again(again, field)
+                if passes:
+                    claim, = contract.validate_request(self.resolve(), self.digest).values()
+                    self.assertEqual(claim["person_answer"]["seq"], again)
+                else:
+                    with self.assertRaisesRegex(ValueError, "cited review-log entry"):
+                        self.resolve()
+                (self.root / "u.r5.json").unlink()
+
     def test_prefix_and_scope(self):
         self.build(scope=dict(code=CODE, member_paths=[self.row["member_path"]]))
         request = self.resolve()
@@ -160,11 +193,16 @@ class ReassignmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "still keeps"):
                 self.resolve()
         self.save("v.r1", sibling)
-        for override in (dict(belongs_to_unit="w"), dict(archive="other.zip"),
-                         dict(member_path="negative.raw"), dict(row_index=8), dict(reason="other")):
+        self.save("v.r1", dict(sibling, excluded_rows=[{**self.exclusion, "belongs_to_unit": "w"}]))
+        with self.assertRaisesRegex(ValueError, "another owner"):
+            self.resolve()
+        # A row no sibling gives away is no reassignment: no exception is asked for, whatever the evidence's wording.
+        for override in (dict(archive="other.zip"), dict(member_path="negative.raw"), dict(row_index=8), dict(reason="other")):
             self.save("v.r1", dict(sibling, excluded_rows=[{**self.exclusion, **override}]))
-            with self.assertRaises(ValueError):
-                self.resolve()
+            self.assertIsNone(self.resolve())
+        # Nor does it need the payload's own evidence: a polarity-split child's derived payload is not in the folder.
+        self.save("v.r1", sibling)
+        self.assertIsNone(contract.resolve_triage_request(dict(self.doc, status="derived"), "0" * 64, self.root))
         del self.exclusion["archive"]
         self.save("v.r1", dict(sibling, excluded_rows=[self.exclusion]))
         self.assertTrue(self.resolve())
