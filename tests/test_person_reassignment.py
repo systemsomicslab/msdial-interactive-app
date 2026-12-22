@@ -88,6 +88,29 @@ class ReassignmentTests(unittest.TestCase):
         self.build(intervening=True, field="answer to name_token_disputed extra")
         self.assertIsNone(self.resolve())
 
+    def test_an_answer_cited_by_its_review_log_entry(self):
+        for field in (f"{CODE} (review log entry 1)", f"review log entry 1 ({CODE})"):
+            with self.subTest(field=field):
+                self.build(field=field)
+                claim, = contract.validate_request(self.resolve(), self.digest).values()
+                self.assertEqual(claim["person_answer"]["seq"], 1)
+                # No sibling gives the member away: settled inside its own unit, so no exception is asked for.
+                self.save("v", dict(unit_id="v", accession="synthetic"))
+                self.assertIsNone(self.resolve())
+                self.save("v", dict(unit_id="v", accession="synthetic", rows=[self.row]))
+                self.assertIsNone(self.resolve())
+                self.save("v", dict(unit_id="v", accession="synthetic", rows=[self.row],
+                                    excluded_rows=[self.exclusion]))
+                with self.assertRaisesRegex(ValueError, "still keeps"):
+                    self.resolve()
+        self.build(field=f"{CODE} (review log entry 2)")
+        with self.assertRaisesRegex(ValueError, "cited review-log entry"):
+            self.resolve()
+        self.scope = dict(code=CODE, row_indices=[8])
+        self.build(scope=dict(code=CODE, row_indices=[7]), field=f"{CODE} (review log entry 1)")
+        with self.assertRaisesRegex(ValueError, "scoped dispute flag"):
+            self.resolve()
+
     def test_prefix_and_scope(self):
         self.build(scope=dict(code=CODE, member_paths=[self.row["member_path"]]))
         request = self.resolve()

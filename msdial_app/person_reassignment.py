@@ -18,6 +18,9 @@ CAPABILITY = "campaign_person_member_reassignment"
 RULE = "member_reassigned_by_person_2026_12_20"
 _CODE = "name_token_disputed"
 _FIELDS = ("archive", "member_path", "sample_id", "role", "ion_mode", "chromatography")
+_NAMED = (_CODE, f"answer to {_CODE}")
+# Sessions also cite the answer by its review-log entry, in either order.
+_CITED = re.compile(rf"{_CODE} \(review log entry ([1-9]\d*)\)|review log entry ([1-9]\d*) \({_CODE}\)")
 
 
 def _text(value):
@@ -39,6 +42,20 @@ def _assignment(row):
     return {k: row[k] for k in ("row_index", *_FIELDS)}
 
 
+def _person_basis(row):
+    """Whether a row's person evidence settles its name dispute, and the review-log entries it cites."""
+    named, cited = False, set()
+    for item in row.get("evidence") or []:
+        field = item.get("field")
+        if item.get("source") != "person" or not isinstance(field, str):
+            continue
+        named = named or field in _NAMED
+        match = _CITED.fullmatch(field)
+        if match:
+            cited.add(int(match.group(1) or match.group(2)))
+    return named, cited
+
+
 def _scoped(items, row):
     return any(
         item.get("code") == _CODE and (
@@ -49,9 +66,15 @@ def _scoped(items, row):
     )
 
 
-def _check_owners(directory, triage, digest, claims):
+def _check_owners(directory, triage, digest, claims, optional):
+    """The siblings that give each claimed member to this unit.
+
+    An optional member (named only by a cited answer) that no sibling gives away was settled inside its own unit.
+    It is no reassignment, so it is left out and the ordinary attribution rules decide it.
+    """
     latest = {}
     exclusions = {key: set() for key in claims}
+    kept = set()
     for path in directory.glob("*.json"):
         if path.name.endswith(".record.json"):
             continue
@@ -77,10 +100,9 @@ def _check_owners(directory, triage, digest, claims):
                 member = row.get("member_path")
                 if not member:
                     continue
-                for claim in claims.values():
-                    archive = row.get("archive") or claim["archive"]
-                    if member_key(archive, member) == member_key(claim["archive"], claim["member_path"]):
-                        raise ValueError("A sibling still keeps the reassigned member")
+                for key, claim in claims.items():
+                    if member_key(row.get("archive") or claim["archive"], member) == key:
+                        kept.add(key)
         for row in sibling.get("excluded_rows") or []:
             if row.get("reason") != "belongs_to_other_unit":
                 continue
@@ -93,10 +115,16 @@ def _check_owners(directory, triage, digest, claims):
                 if row.get("belongs_to_unit") != triage["unit_id"]:
                     raise ValueError("Sibling exclusion names another owner")
                 exclusions[key].add(unit)
+    owners = {}
     for key, units in exclusions.items():
+        if not units and key in optional:
+            continue
+        if key in kept:
+            raise ValueError("A sibling still keeps the reassigned member")
         if not units:
             raise ValueError("No sibling explicitly excludes this row for the target unit")
-        claims[key]["excluded_by_units"] = sorted(units)
+        owners[key] = sorted(units)
+    return owners
 
 
 def _history(entries, payloads, records, current):
@@ -159,14 +187,18 @@ def _answer(entries, lines, payloads, history, assignment, accession):
 
 
 def resolve_triage_request(triage, triage_sha256, directory):
-    candidates = []
+    candidates, optional, citations = {}, set(), {}
     for row in triage.get("rows") or []:
-        if any(e.get("source") == "person" and e.get("field") in (_CODE, f"answer to {_CODE}")
-               for e in row.get("evidence") or []):
-            assignment = _assignment(row)
-            if not _scoped(triage.get("flags"), assignment):
-                raise ValueError("Person member assignment lacks a scoped dispute flag")
-            candidates.append(assignment)
+        named, cited = _person_basis(row)
+        if not named and not cited:
+            continue
+        assignment = _assignment(row)
+        key = member_key(assignment["archive"], assignment["member_path"])
+        if key in candidates:
+            raise ValueError("Duplicate reassignment")
+        candidates[key], citations[key] = assignment, cited
+        if not named:
+            optional.add(key)
     if not candidates:
         return None
     if triage.get("schema") != "msdial-unit-triage.v2":
@@ -175,14 +207,19 @@ def resolve_triage_request(triage, triage_sha256, directory):
     lines, entries, payloads, records = _read_evidence(directory, triage["unit_id"])
     if payloads.get(triage_sha256) != triage:
         raise ValueError("No exact current reassignment payload")
+    owners = _check_owners(directory, triage, triage_sha256, candidates, optional)
+    if not owners:
+        return None
     history = _history(entries, payloads, records, triage_sha256)
     claims = {}
-    for assignment in candidates:
-        key = member_key(assignment["archive"], assignment["member_path"])
-        if key in claims:
-            raise ValueError("Duplicate reassignment")
-        claims[key] = _answer(entries, lines, payloads, history, assignment, triage["accession"])
-    _check_owners(directory, triage, triage_sha256, claims)
+    for key, units in owners.items():
+        assignment = candidates[key]
+        if not _scoped(triage.get("flags"), assignment):
+            raise ValueError("Person member assignment lacks a scoped dispute flag")
+        claim = _answer(entries, lines, payloads, history, assignment, triage["accession"])
+        if citations[key] - {claim["person_answer"]["seq"]}:
+            raise ValueError("The cited review-log entry is not the answer that settles this member")
+        claims[key] = {**claim, "excluded_by_units": units}
     request = {
         "rule": RULE, "unit_id": triage["unit_id"], "accession": triage["accession"],
         "triage_sha256": triage_sha256,
