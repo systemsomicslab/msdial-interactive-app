@@ -8,9 +8,11 @@ scoped exception is available only when all of the following hold:
 2. Its scoped `name_token_disputed` flag names the row or member, and the row's
    person evidence uses `name_token_disputed` or `answer to name_token_disputed`,
    or cites the answer as `name_token_disputed (review log entry N)` or
-   `review log entry N (name_token_disputed)`. A cited entry must be the answer
-   that settles the member. A cited answer whose member no sibling gives away was
-   settled inside its own unit and asks for no exception.
+   `review log entry N (name_token_disputed)`. A row that cites
+   entries cites the latest answer about the member, and no entry but applied
+   answers about it. An answer recorded later on a payload that is ready again
+   counts too. With no sibling giving the member away, the dispute was settled
+   inside its own unit: no exception is asked for, whatever the wording.
 3. The original question names that same row/member with the same sample, role,
    polarity and chromatography. A named person's conversation answer to that
    question is present in the verified review-log hash chain.

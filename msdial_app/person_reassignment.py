@@ -43,7 +43,7 @@ def _assignment(row):
 
 
 def _person_basis(row):
-    """Whether a row's person evidence settles its name dispute, and the review-log entries it cites."""
+    """Whether a row's person evidence names its name dispute, and the review-log entries it cites."""
     named, cited = False, set()
     for item in row.get("evidence") or []:
         field = item.get("field")
@@ -66,11 +66,11 @@ def _scoped(items, row):
     )
 
 
-def _check_owners(directory, triage, digest, claims, optional):
+def _owners(directory, triage, claims):
     """The siblings that give each claimed member to this unit.
 
-    An optional member (named only by a cited answer) that no sibling gives away was settled inside its own unit.
-    It is no reassignment, so it is left out and the ordinary attribution rules decide it.
+    A member that no sibling gives away was settled inside its own unit, however the row words its evidence. It is no
+    reassignment and gets no exception: the ordinary attribution rules decide it, and still refuse another unit's file.
     """
     latest = {}
     exclusions = {key: set() for key in claims}
@@ -85,12 +85,9 @@ def _check_owners(directory, triage, digest, claims, optional):
             if unit not in latest or rank > latest[unit][0]:
                 latest[unit] = rank, path
     for unit, (_, path) in latest.items():
-        data = path.read_bytes()
         if unit == triage["unit_id"]:
-            if sha256(data) != digest:
-                raise ValueError("Stale reassignment payload")
             continue
-        sibling = json.loads(data.decode("utf-8-sig"))
+        sibling = json.loads(path.read_bytes().decode("utf-8-sig"))
         if not isinstance(sibling, dict) or "unit_id" not in sibling:
             continue
         if sibling["unit_id"] != unit or sibling.get("accession") != triage["accession"]:
@@ -115,16 +112,10 @@ def _check_owners(directory, triage, digest, claims, optional):
                 if row.get("belongs_to_unit") != triage["unit_id"]:
                     raise ValueError("Sibling exclusion names another owner")
                 exclusions[key].add(unit)
-    owners = {}
-    for key, units in exclusions.items():
-        if not units and key in optional:
-            continue
-        if key in kept:
-            raise ValueError("A sibling still keeps the reassigned member")
-        if not units:
-            raise ValueError("No sibling explicitly excludes this row for the target unit")
-        owners[key] = sorted(units)
-    return owners
+    owners = {key: sorted(units) for key, units in exclusions.items() if units}
+    if kept & set(owners):
+        raise ValueError("A sibling still keeps the reassigned member")
+    return owners, latest.get(triage["unit_id"], (None, None))[1]
 
 
 def _history(entries, payloads, records, current):
@@ -151,43 +142,61 @@ def _history(entries, payloads, records, current):
     return history
 
 
-def _answer(entries, lines, payloads, history, assignment, accession):
-    for entry in reversed(entries):
+def _answers(entries, payloads, history, assignment, accession):
+    """The person's answers about this member, oldest first, as (question payload, entry, whether a revision applied it).
+
+    A question scopes the member in `needs_person`, or, on a payload that is ready again, in a dispute flag: an answer
+    recorded there is as much the person's word as the first one, so a later answer is never passed over.
+    """
+    found = []
+    for entry in entries:
         if entry.get("kind") != "person_answer" or entry.get("question_code") != _CODE:
             continue
         question = entry.get("decision_id")
         proposal = payloads.get(question)
         if not proposal or proposal.get("accession") != accession:
             continue
-        if not _scoped(proposal.get("needs_person"), assignment):
+        if not _scoped([*(proposal.get("needs_person") or []), *(proposal.get("flags") or [])], assignment):
             continue
         if proposal.get("schema") != "msdial-unit-triage.v2":
             raise ValueError("Expected a v2 reassignment question")
         rows = [r for r in proposal.get("rows") or [] if r.get("row_index") == assignment["row_index"]]
         if len(rows) != 1 or _assignment(rows[0]) != assignment:
             raise ValueError("Answered proposal differs from current member assignment")
-        seq = entry["seq"]
         # A pending answer can be applied after unrelated revisions of the same unit.
-        ancestors = set()
+        ancestors, applied = set(), False
         for revision in reversed(history):
             ancestors.add(revision["supersedes"])
             cause = revision.get("cause") or {}
-            if (question in ancestors and revision["seq"] > seq
-                    and cause.get("kind") == "person_answer" and cause.get("seq") == seq):
-                return {
-                    **assignment,
-                    "question_decision_id": question,
-                    "person_answer": {
-                        "review_log": "review-log.jsonl", "seq": seq,
-                        "entry_sha256": sha256(lines[seq - 1]), "entry": entry,
-                    },
-                }
+            applied = applied or (question in ancestors and revision["seq"] > entry["seq"]
+                                  and cause.get("kind") == "person_answer" and cause.get("seq") == entry["seq"])
+        found.append((question, entry, applied))
+    return found
+
+
+def _claim(entries, lines, payloads, history, assignment, accession, cited):
+    """The latest answer settles the member. A row that cites entries cites it, and nothing but answers about the member."""
+    answers = _answers(entries, payloads, history, assignment, accession)
+    if not answers:
+        raise ValueError("No scoped person answer for this unit and member")
+    question, entry, applied = answers[-1]
+    if not applied:
         raise ValueError("Latest relevant answer did not cause an ancestral revision")
-    raise ValueError("No scoped person answer for this unit and member")
+    seq = entry["seq"]
+    if cited and (seq not in cited or cited - {item["seq"] for _, item, used in answers if used}):
+        raise ValueError("The cited review-log entry is not the answer that settles this member")
+    return {
+        **assignment,
+        "question_decision_id": question,
+        "person_answer": {
+            "review_log": "review-log.jsonl", "seq": seq,
+            "entry_sha256": sha256(lines[seq - 1]), "entry": entry,
+        },
+    }
 
 
 def resolve_triage_request(triage, triage_sha256, directory):
-    candidates, optional, citations = {}, set(), {}
+    candidates, citations = {}, {}
     for row in triage.get("rows") or []:
         named, cited = _person_basis(row)
         if not named and not cited:
@@ -197,29 +206,28 @@ def resolve_triage_request(triage, triage_sha256, directory):
         if key in candidates:
             raise ValueError("Duplicate reassignment")
         candidates[key], citations[key] = assignment, cited
-        if not named:
-            optional.add(key)
     if not candidates:
+        return None
+    directory = Path(directory)
+    # First, so that a unit whose disputes were settled inside it needs none of the evidence below.
+    owners, current = _owners(directory, triage, candidates)
+    if not owners:
         return None
     if triage.get("schema") != "msdial-unit-triage.v2":
         raise ValueError("Expected a v2 reassignment payload")
-    directory = Path(directory)
     lines, entries, payloads, records = _read_evidence(directory, triage["unit_id"])
     if payloads.get(triage_sha256) != triage:
         raise ValueError("No exact current reassignment payload")
-    owners = _check_owners(directory, triage, triage_sha256, candidates, optional)
-    if not owners:
-        return None
+    if current is None or sha256(current.read_bytes()) != triage_sha256:
+        raise ValueError("Stale reassignment payload")
     history = _history(entries, payloads, records, triage_sha256)
     claims = {}
     for key, units in owners.items():
         assignment = candidates[key]
         if not _scoped(triage.get("flags"), assignment):
             raise ValueError("Person member assignment lacks a scoped dispute flag")
-        claim = _answer(entries, lines, payloads, history, assignment, triage["accession"])
-        if citations[key] - {claim["person_answer"]["seq"]}:
-            raise ValueError("The cited review-log entry is not the answer that settles this member")
-        claims[key] = {**claim, "excluded_by_units": units}
+        claims[key] = {**_claim(entries, lines, payloads, history, assignment, triage["accession"], citations[key]),
+                       "excluded_by_units": units}
     request = {
         "rule": RULE, "unit_id": triage["unit_id"], "accession": triage["accession"],
         "triage_sha256": triage_sha256,
