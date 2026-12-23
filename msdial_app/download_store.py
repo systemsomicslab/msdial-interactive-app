@@ -62,6 +62,7 @@ import secrets
 import shutil
 import socket
 import stat
+import sys
 import threading
 import time
 import urllib.parse
@@ -177,10 +178,15 @@ class _Heartbeats:
                 self._changed.notify_all()
 
     def remove(self, lock: "StoreLock") -> None:
-        """Stop beating the lock; on return no beat of it is under way."""
+        """Stop beating the lock; on return no beat of it is under way.
+
+        A release from the beating thread itself, or while the interpreter ends and no longer runs that thread, does
+        not wait for the beat: it would wait for good.
+        """
         with self._changed:
             self._held.pop(lock, None)
-            self._changed.wait_for(lambda: self._beating is not lock)
+            if threading.current_thread() is not self._thread and not sys.is_finalizing():
+                self._changed.wait_for(lambda: self._beating is not lock)
 
     def _schedule(self, lock: "StoreLock") -> None:
         entry = next(self._entries)

@@ -496,6 +496,28 @@ class LockTests(StoreTestCase):
             time.sleep(0.3)
             self.assertEqual(calls, beat.call_count)
 
+    def test_a_release_from_the_heartbeat_itself_does_not_wait_for_it(self) -> None:
+        inner, kept = self.store.lock("inner").acquire(), self.store.lock("kept").acquire()
+        released = threading.Event()
+
+        def beat() -> bool:
+            inner.release()
+            released.set()
+            return True
+
+        try:
+            with mock.patch.object(inner, "_beat", side_effect=beat):
+                self.assertTrue(released.wait(10))
+            moment = time.time() - 3600
+            os.utime(kept.path, (moment, moment))
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and inspect_lock(kept.path)["heartbeat_age_seconds"] > 60:
+                time.sleep(0.02)
+            self.assertEqual("heartbeat_recent", inspect_lock(kept.path)["reason"])
+        finally:
+            kept.release()
+        self.assertFalse(inner.path.exists())
+
     def test_release_never_deletes_a_lock_this_handle_no_longer_owns(self) -> None:
         handle = self.store.lock("taken-over").acquire()
         record = json.loads(handle.path.read_text(encoding="utf-8"))
