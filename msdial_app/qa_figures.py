@@ -1638,7 +1638,8 @@ def rt_correction_figure(runs: Sequence[RunQa], colors: dict[str, str] | None = 
              for run in runs if run.anchor_note]
     note = "; ".join(notes)
     # MsdialWorkbench#1051: a Blank corrected with its own user anchors shows them as a sample does.
-    own_anchor_blank = any(item.category == "Blank" and run.anchor_models.get(item.file) == "DetectedAnchors"
+    # The file type decides, as in the Console: a Sample in a class named Blank is corrected as a sample.
+    own_anchor_blank = any(item.file_type.casefold() == "blank" and run.anchor_models.get(item.file) == "DetectedAnchors"
                            for run in with_anchors for item in run.injections)
     subtitle = ("Observed minus reference RT of each anchor; a Blank uses its nearest sample's model"
                 + (", or its own named anchors" if own_anchor_blank else "")

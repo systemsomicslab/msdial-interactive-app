@@ -31,10 +31,10 @@ viewer and the publication report both take that verdict. The records prove it
 only when `method.keys.json` carries the hash of the `method.txt` beside it, the
 Console applied the automatic RT correction key and discarded none of its
 settings (as an unusable or a blank value), neither audit TSV is older than
-`method.keys.json`, and a file other than the reference was corrected from its
-own detected anchors. The viewer calls the evidence verified exactly when the
-report would describe the correction; otherwise it shows the reason code the
-report records in Supplementary Table S1. EIC review requires verified
+`method.keys.json`, and a non-Blank file other than the reference was corrected
+from its own detected anchors. The viewer calls the evidence verified exactly
+when the report would describe the correction; otherwise it shows the reason
+code the report records in Supplementary Table S1. EIC review requires verified
 evidence, and also matching `analysis_files.csv`, `run-manifest.json`, the
 original raw data, and an available Console executable.
 

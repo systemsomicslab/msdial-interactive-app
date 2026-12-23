@@ -12,6 +12,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from msdial_app.agent_workflow import build_guided_plan
 from msdial_app.worksets import describe_workset_candidate, get_workset, save_workset
@@ -220,8 +221,8 @@ class WorksetRoundTripTests(unittest.TestCase):
             ("", {**on, number: 7}, (7, 7, "7")),
             # The number of the parameter template is kept; one that itself switches the correction on
             # without a number means the Console's 6.
-            ("Automatic RT correction maximum anchors: 9\n", on, (None, 9, "9")),
-            ("Execute automatic RT correction for alignment: True\n", on, (None, 6, "6")),
+            ("Automatic RT correction maximum anchors: 9\n", on, (9, 9, "9")),
+            ("Execute automatic RT correction for alignment: True\n", on, (6, 6, "6")),
             # Off: no number is recorded as a decision, and none is written.
             ("", {}, (None, 12)),
         ):
@@ -236,7 +237,10 @@ class WorksetRoundTripTests(unittest.TestCase):
         on = self._answers(execute_automatic_rt_correction=True)
         # As a workset of an earlier version has it: the correction on, and no number.
         silent = self._save("silent rt anchors reuse test", on)
-        self.assertEqual((6, 6, "6"), self._maximum_anchors(self._plan(second, silent["id"])))
+        repeated = self._plan(second, silent["id"])
+        self.assertEqual((6, 6, "6"), self._maximum_anchors(repeated))
+        self.assertEqual({}, repeated["workset_suggestion"]["changed_from_source"])
+        self.assertFalse(repeated["workset_suggestion"]["worth_saving"])
         # Switched on by the new analysis itself, not by the workset.
         off = self._save("rt correction off reuse test", self._answers())
         self.assertEqual((12, 12, "12"), self._maximum_anchors(
@@ -244,6 +248,27 @@ class WorksetRoundTripTests(unittest.TestCase):
         # Saved from a plan of this version, the number travels with it.
         suggested = self._plan(on)["workset_suggestion"]["reusable_answers"]
         self.assertEqual(12, suggested["automatic_rt_correction_maximum_anchors"])
+
+    def test_a_default_template_that_leaves_the_correction_off_does_not_change_a_saved_workset(self) -> None:
+        # A new MS-DIAL writes its start value, 12, beside a correction it leaves off.
+        second = {"class_assignment_confirmed": True, "analysis_purpose": "second batch",
+                  "output_root": str(self.root / "second")}
+        on = self._answers(execute_automatic_rt_correction=True)
+        template = self.root / "default.txt"
+        named = self._save("rt anchors with a template reuse test", {**on, "template_path": str(template)})
+        del on["template_path"]
+        silent = self._save("rt anchors without a template reuse test", on)
+        with patch("msdial_app.agent_workflow.load_user_settings", return_value={"template_path": str(template)}):
+            for switch, expected in (("False", 6), ("True", 12)):
+                with self.subTest(switch=switch):
+                    template.write_text(
+                        TEMPLATE.read_text(encoding="utf-8-sig")
+                        + f"\nExecute automatic RT correction for alignment: {switch}\n"
+                        + "Automatic RT correction maximum anchors: 12\n", encoding="utf-8")
+                    self.assertEqual((expected, expected, str(expected)),
+                                     self._maximum_anchors(self._plan(second, silent["id"])))
+                    # The number of a template the answers name is theirs.
+                    self.assertEqual((12, 12, "12"), self._maximum_anchors(self._plan(second, named["id"])))
 
     def test_the_backend_saves_and_recovers_a_named_number(self) -> None:
         import threading
@@ -257,11 +282,21 @@ class WorksetRoundTripTests(unittest.TestCase):
         # The record of a run of an earlier version: the correction on, and no number.
         (self.root / "guided-answers.json").write_text(json.dumps({"answers": on}), encoding="utf-8")
         self.assertEqual(6, server._read_guided_answers(str(self.root))[key])
+        # Its settings have the number it ran with, here a template's that is gone since.
+        settings = self.root / "workflow-settings.json"
+        settings.write_text(json.dumps({key: 9, "number_of_threads": 1}), encoding="utf-8")
+        self.assertEqual({**on, key: 9}, server._read_guided_answers(str(self.root)))
+        settings.unlink()
+        silent = self._save("listed rt anchors reuse test", on)
 
         backend = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=backend.serve_forever, daemon=True).start()
         try:
-            for body, expected in (({"answers": on}, 12), ({"run_directory": str(self.root)}, 6)):
+            # A listed workset names the number it means, so a copy of its answers keeps it.
+            with urllib.request.urlopen(f"http://127.0.0.1:{backend.server_port}/api/agent/worksets", timeout=30) as response:
+                listed = next(item for item in json.load(response)["worksets"] if item["id"] == silent["id"])
+            for body, expected in (({"answers": on}, 12), ({"run_directory": str(self.root)}, 6),
+                                   ({"answers": listed["answers"]}, 6)):
                 with self.subTest(expected=expected):
                     request = urllib.request.Request(
                         f"http://127.0.0.1:{backend.server_port}/api/agent/worksets/save",

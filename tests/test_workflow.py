@@ -2332,7 +2332,7 @@ class WorkflowTests(unittest.TestCase):
                 template.write_text(text, encoding="ascii")
                 result = load_parameter_template(template)
                 self.assertEqual(expected, result["workflow"]["automatic_rt_correction_maximum_anchors"])
-                self.assertEqual(noted, any("Maximum anchors is 6" in note for note in result["notes"]))
+                self.assertEqual(noted, any("Maximum anchors was set to 6" in note for note in result["notes"]))
 
     def test_reads_adduct_resources(self) -> None:
         resource = (

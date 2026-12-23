@@ -1844,7 +1844,7 @@ def load_parameter_template(
         # Said to the person, whose Maximum anchors then shows another number than a new analysis's.
         "notes": [
             "This parameter template switches automatic RT correction on without naming the maximum anchors, so "
-            f"Maximum anchors is {AUTOMATIC_RT_CORRECTION_DEFAULTS[AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS]}, as in "
+            f"Maximum anchors was set to {AUTOMATIC_RT_CORRECTION_DEFAULTS[AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS]}, as in "
             "the MS-DIAL Console. A new analysis starts with "
             f"{AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS}."
         ] if automatic_rt_correction and not value("automatic rt correction maximum anchors").strip() else [],

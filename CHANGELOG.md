@@ -14,9 +14,14 @@ Follows MsdialWorkbench#1051, #1054 and #1064 in the automatic RT correction.
   off by default.
 - A number named in a parameter template, a workset, a saved page state or the answers is kept. A template, a
   workset, a saved page state or an earlier run's recorded answers that switch the correction on without a number
-  still mean 6, which the Console runs then; the page says so when it loads such a template.
-- A plan's answers now name the number, so a run's `guided-answers.json` and a workset saved from it repeat it.
+  still mean 6, which the Console runs then; the page says so beside **Maximum anchors** when it loads such a
+  template. For a saved workset that names no template, the number in the default template counts only when that
+  template switches the correction on: a new MS-DIAL writes 12 beside a correction it leaves off.
+- The answers of a plan that switch the correction on now name the number, also one from the parameter template, so
+  a run's `guided-answers.json` and a workset saved from it repeat it. The answers of an earlier run take it from the
+  run's `workflow-settings.json`, and listed worksets show the number they mean.
 - Answers given again by hand from an earlier run without a number are new answers and get 12: name the number.
+- A run in which only a Blank was corrected, and no sample, is not reported as corrected.
 
 ### Fixed
 - RT correction review: a Blank corrected with its own named anchors (model source `DetectedAnchors`) is read as a

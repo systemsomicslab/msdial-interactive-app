@@ -305,6 +305,12 @@ class AutomaticRtReviewTests(unittest.TestCase):
         self.assertIn("1 Blank file(s) were corrected with their own user anchors", notes)
         self.assertIn("in non-Blank files and in Blanks corrected with their own anchors", notes)
         self.assertNotIn("its own anchors never fit it", notes)
+        # Where another Blank comes from is said only when the run has one.
+        self.assertIn("An automatic anchor is not used in such a Blank.", notes)
+        self.assertNotIn("A Blank not corrected with its own anchors", notes)
+        with self.summary.open("a", encoding="utf-8") as handle:
+            handle.write("3\tBlank-2\tBlank\t4\t5\t0\t0\tNearestBlank\t0\t0\t0\t\n")
+        self.assertIn("A Blank not corrected with its own anchors", " ".join(read_automatic_rt_review(self.root)["notes"]))
 
     def test_a_blank_with_its_neighbours_model_keeps_every_record_unused_by_design(self):
         self._write_own_anchor_blank("NearestBlank")
@@ -340,6 +346,10 @@ class AutomaticRtReviewTests(unittest.TestCase):
                 result = read_automatic_rt_review(self.root)
                 self.assertEqual(report.name if named else "", result["report_file"])
                 self.assertEqual(named, any(report.name in note for note in result["notes"]))
+        # A page an earlier run left beside newer tables, without the method record.
+        (self.root / "method.keys.json").unlink()
+        os.utime(report, (self.anchors.stat().st_mtime - 60,) * 2)
+        self.assertEqual("", read_automatic_rt_review(self.root)["report_file"])
 
     def test_a_rejected_anchor_without_rt_is_still_warned(self):
         # Only Missing and Ambiguous explain an absent RT.

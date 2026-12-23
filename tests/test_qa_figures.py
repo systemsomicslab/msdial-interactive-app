@@ -465,6 +465,10 @@ class TheFigures(unittest.TestCase):
                 run = run_from(self.root)
                 qa_figure_outputs.attach_rt_anchors(run, self.root)
                 self.assertEqual(said, "or its own named anchors" in svg_text(qf.rt_correction_figure([run]).svg))
+        # The Console corrects a file typed Sample as a sample, whatever its class is called.
+        for item in run.injections:
+            item.file_type = "Sample"
+        self.assertNotIn("or its own named anchors", svg_text(qf.rt_correction_figure([run]).svg))
 
     def test_names_that_xml_would_misread_are_escaped(self) -> None:
         injections = [("A&B<1>", "G\"1", "Sample", 1), ("C\x01D", "G'2", "Sample", 2), ("E", "G\"1", "Sample", 3),

@@ -310,6 +310,8 @@ def build_guided_plan(
             {**dict((workset or {}).get("answers", {})), "workflow_overrides": (workset or {}).get("workflow_overrides")}
         ),
     )
+    if workset:
+        workset = workset_with_maximum_anchors(workset)
     if lab_contract is not None and overrides:
         # Overrides reach the state last, after everything the contract fixed was set.
         if lab_kind == "lab_lipidomics":
@@ -1128,10 +1130,12 @@ def name_automatic_rt_maximum_anchors(answers: dict[str, Any], *, saved: bool) -
     """The answers with the maximum anchors written out where they switch the correction on without a number.
 
     A plan's answers are recorded beside the run and saved as worksets, so the number a run used must be in
-    them, not in the start value of the version that reads them. Answers given now start with 12. Saved ones
-    without a number (saved=True) were written when the start value was the Console's 6, and still mean 6. A
-    number in the answers, in workflow_overrides or in the parameter template is kept, and a template that
-    itself switches the correction on is left to load_parameter_template.
+    them, not in the start value of the version, or in the parameter template, that is there when they are read.
+    A number in the answers or in workflow_overrides is kept, then the parameter template's. Without one, a
+    template that itself switches the correction on means the Console's 6, and answers given now start with 12.
+    Saved ones (saved=True) were written when the start value was 6, and still mean 6. When they name no template,
+    today's default template counts only if it switches the correction on: a new MS-DIAL writes its start value,
+    12, beside a correction it leaves off.
     """
     if (
         str(answers.get("project_type", "")).casefold() == "gcms"
@@ -1140,18 +1144,31 @@ def name_automatic_rt_maximum_anchors(answers: dict[str, Any], *, saved: bool) -
     ):
         return answers
     template = parse_method(_lcms_template_path(answers, load_user_settings()))
-    if template.get("automatic rt correction maximum anchors") or switch_value(
-        template.get("execute automatic rt correction for alignment")
-    ):
-        return answers
-    return {
-        **answers,
-        AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS: (
-            AUTOMATIC_RT_CORRECTION_DEFAULTS[AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS]
-            if saved
-            else AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS
-        ),
-    }
+    template_on = switch_value(template.get("execute automatic rt correction for alignment"))
+    number = (
+        AUTOMATIC_RT_CORRECTION_DEFAULTS[AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS]
+        if saved or template_on
+        else AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS
+    )
+    if template_on or not saved or answers.get("template_path"):
+        try:
+            number = automatic_rt_correction_value(
+                AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS, template.get("automatic rt correction maximum anchors", "")
+            )
+        except ValueError:
+            pass  # No number there.
+    return {**answers, AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS: number}
+
+
+def workset_with_maximum_anchors(workset: dict[str, Any]) -> dict[str, Any]:
+    """The workset with the maximum anchors its saved answers mean, so that a copy of them keeps it."""
+    answers = dict(workset.get("answers") or {})
+    named = name_automatic_rt_maximum_anchors(
+        {**answers, "workflow_overrides": workset.get("workflow_overrides") or answers.get("workflow_overrides")},
+        saved=True,
+    )
+    key = AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS
+    return {**workset, "answers": {**answers, key: named[key]}} if key in named else workset
 
 
 def _lcms_template_path(answers: dict[str, Any], settings: dict[str, Any]) -> Path:

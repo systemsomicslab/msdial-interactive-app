@@ -1069,7 +1069,9 @@ function applyLoadedParameterTemplate(result) {
   Object.entries(controls).forEach(([key, id]) => setTemplateControl(id, values[key]));
   setTemplateControl("alignmentLightMode", values.alignment_light_mode, true);
   setTemplateControl("executeAutomaticRtCorrection", values.execute_automatic_rt_correction, true);
-  if (result.notes?.length) showImportMessages(result.notes);
+  // Beside Maximum anchors, and gone with the next template.
+  $("#automaticRtTemplateNote").textContent = (result.notes || []).join(" ");
+  $("#automaticRtTemplateNote").hidden = !result.notes?.length;
   applyTemplateLegacyRtCorrection(values);
   setTemplateControl(
     "automaticRtInterpolateBlanks",
@@ -3980,7 +3982,7 @@ $("#loadParameterTemplate").addEventListener("click", () => runUiAction(async ()
   });
   applyLoadedParameterTemplate(result);
   const lipidCount = (result.lipid_queries || []).filter((item) => item.selected).length;
-  setStatus(`Loaded parameter template. ${lipidCount} lipid queries selected.`);
+  setStatus([`Loaded parameter template. ${lipidCount} lipid queries selected.`, ...(result.notes || [])].join(" "));
 }));
 
 $("#projectType").addEventListener("change", () => {

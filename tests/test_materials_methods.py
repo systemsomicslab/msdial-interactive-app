@@ -673,7 +673,14 @@ class MaterialsMethodsTests(unittest.TestCase):
                 path.write_text(change(path.read_text(encoding="utf-8")), encoding="utf-8")
                 os.utime(path, (stamp, stamp))
             after, evidence = self._automatic_rt_report(root)
+            # Without the sample, only the Blank is corrected: no correction of the run.
+            path = root / "automatic_alignment_rt_correction_summary.tsv"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                "\tSample\t2\t5\t2\t2\tDetectedAnchors", "\tSample\t2\t5\t2\t0\tUncorrected"), encoding="utf-8")
+            _, blank_only = self._automatic_rt_report(root)
 
+        self.assertEqual((False, "audit_does_not_show_correction", 1),
+                         (blank_only["performed"], blank_only["reason"], blank_only["corrected_blank_count"]))
         self.assertTrue(evidence["performed"], evidence)
         self.assertEqual((2, 1), (evidence["corrected_file_count"], evidence["corrected_blank_count"]))
         self.assertIn("include 1 Blank file(s), corrected from the named anchors detected in them alone", after["methods_text"])

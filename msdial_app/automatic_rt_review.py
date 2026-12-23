@@ -402,9 +402,10 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
             f"{sum(by_category['blank'].values())} anchor record(s) are in Blank files, not used by design: "
             + ", ".join(f"{key} ({value})" for key, value in sorted(by_category["blank"].items()))
             + (
-                ". A Blank not corrected with its own anchors takes its model from neighbouring injections, or keeps "
-                "its original RT." if own_anchor_blanks or by_category["blank"]["BlankAnchorTooLow"] else
                 ". A Blank's model comes from neighbouring injections, or it keeps its original RT; its own anchors never fit it."
+                if not own_anchor_blanks and not by_category["blank"]["BlankAnchorTooLow"] else
+                ". A Blank not corrected with its own anchors takes its model from neighbouring injections, or keeps "
+                "its original RT." if blank_files - own_anchor_blanks else "."
             )
             + "".join(
                 f" {status}: {meaning}" for status, meaning in BLANK_STATUS_MEANINGS.items() if by_category["blank"][status]
@@ -413,7 +414,7 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
     if own_anchor_blanks:
         notes.append(
             f"{len(own_anchor_blanks)} Blank file(s) were corrected with their own user anchors, the ones the anchor "
-            "library names, as a sample is."
+            "library names, as a sample is. An automatic anchor is not used in such a Blank."
         )
     report_file = REPORT if report_current(root) else ""
     if report_file:

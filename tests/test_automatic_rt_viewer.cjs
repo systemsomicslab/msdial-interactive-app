@@ -34,6 +34,15 @@ const restored = (saved) => {
 assert.equal(restored({ execute_automatic_rt_correction: true }), 6);
 assert.equal(restored({ execute_automatic_rt_correction: true, automatic_rt_correction_maximum_anchors: 9 }), 9);
 assert.ok([undefined, "page"].includes(restored({ execute_automatic_rt_correction: false })), "The page's own start value stays");
+// A template's note stands beside Maximum anchors, and the next template takes it away.
+const note = { textContent: "", hidden: true };
+const load = vm.createContext({ setTemplateControl() {}, $: () => note });
+const apply = source.slice(source.indexOf("function applyLoadedParameterTemplate("), source.indexOf("applyTemplateLegacyRtCorrection(values);"));
+assert.ok(page.indexOf('id="automaticRtMaximumAnchors"') < page.indexOf('id="automaticRtTemplateNote"'));
+vm.runInContext(`${apply}}\napplyLoadedParameterTemplate({ notes: ["The note"] });`, load);
+assert.deepEqual([note.textContent, note.hidden], ["The note", false]);
+vm.runInContext("applyLoadedParameterTemplate({ notes: [] });", load);
+assert.deepEqual([note.textContent, note.hidden], ["", true]);
 const context = vm.createContext({
   state: { automaticRtReview: null },
   $: (selector) => elements[selector],

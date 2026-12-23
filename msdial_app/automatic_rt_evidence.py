@@ -84,7 +84,7 @@ PROOF_REASON_PHRASES = {
     ),
     "retained_evidence_empty": "an audit TSV has no rows",
     "audit_does_not_show_correction": (
-        "no file other than the reference was corrected from its own detected anchors"
+        "no non-Blank file other than the reference was corrected from its own detected anchors"
     ),
     "preview_only": (
         "the audit is a preview's (Run = Preview): the Console chose the anchors and stopped before "
@@ -223,10 +223,15 @@ def _rows(path: Path) -> list[dict[str, str]]:
 
 
 def report_current(root: str | Path) -> bool:
-    """Whether the audit's page (REPORT) beside an audit is this run's own, not one an earlier run left."""
-    path, keys = Path(root) / REPORT, Path(root) / METHOD_KEYS
+    """Whether the audit's page (REPORT) beside an audit is this run's own, not one an earlier run left.
+
+    The Console writes it after the two tables, and one before MsdialWorkbench#1054 never removes it.
+    """
+    root = Path(root)
     try:
-        return path.is_file() and (not keys.is_file() or path.stat().st_mtime >= keys.stat().st_mtime)
+        written = (root / REPORT).stat().st_mtime
+        return all(written >= path.stat().st_mtime for path in (root / SUMMARY, root / ANCHORS, root / METHOD_KEYS)
+                   if path.is_file())
     except OSError:
         return False
 
@@ -306,9 +311,10 @@ def automatic_rt_correction_proof(
     The three must also belong to this run. The method-key record carries the hash of the
     method file the Console read, so a record left from an earlier preparation of the same
     directory does not match the method.txt there now; and an audit TSV older than that record
-    was written by an earlier run. Only a file other than the reference, corrected from its own
-    detected anchors, shows a correction: the reference's anchors are always marked used, and a
-    run in which every other file kept its original RT would otherwise have read as performed.
+    was written by an earlier run. Only a non-Blank file other than the reference, corrected from its
+    own detected anchors, shows a correction: the reference's anchors are always marked used, and a
+    run in which every other file, or every one but a Blank (MsdialWorkbench#1051), kept its original RT
+    would otherwise have read as performed.
 
     A preview's audit (MsdialWorkbench#845, Run = Preview in the summary) is judged by the same
     rules and is then never performed, with reason preview_only: the preview stopped before
@@ -388,6 +394,11 @@ def automatic_rt_correction_proof(
         if row.get("Model source") == "DetectedAnchors"
         and str(row.get("File ID") or "").strip() != reference_id
     }
+    corrected_blank_ids = corrected_ids & {
+        str(row.get("File ID") or "").strip()
+        for row in summary_rows
+        if str(row.get("File type") or "").strip().casefold() == "blank"
+    }
     selected_anchors = {
         (
             str(row.get("Anchor source") or "").strip() or "Automatic",
@@ -406,7 +417,7 @@ def automatic_rt_correction_proof(
     run_kinds = {str(row.get("Run") or "").strip() for row in summary_rows} - {""}
     is_preview = "Preview" in run_kinds
     performed = (
-        not is_preview and reference is not None and bool(corrected_ids) and bool(selected_anchor_ids)
+        not is_preview and reference is not None and corrected_ids > corrected_blank_ids and bool(selected_anchor_ids)
     )
     first = summary_rows[0]
     try:
@@ -429,11 +440,7 @@ def automatic_rt_correction_proof(
             "files_audited": len(summary_rows),
             "selected_anchor_count": len(selected_anchor_ids),
             "corrected_file_count": len(corrected_ids),
-            "corrected_blank_count": sum(
-                1 for row in summary_rows
-                if str(row.get("File ID") or "").strip() in corrected_ids
-                and str(row.get("File type") or "").strip().casefold() == "blank"
-            ),
+            "corrected_blank_count": len(corrected_blank_ids),
             "model_sources": model_sources,
             "run_kind": "Preview" if is_preview else (next(iter(run_kinds)) if run_kinds else ""),
             "anchor_mode": str(first.get("Anchor mode") or "").strip() or "Automatic",
