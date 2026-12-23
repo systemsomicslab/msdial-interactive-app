@@ -445,6 +445,57 @@ class LockTests(StoreTestCase):
             handle.release()
         self.assertFalse(handle.path.exists())
 
+    def test_one_thread_keeps_many_locks_fresh(self) -> None:
+        """An object of a thousand URLs is collected under two thousand locks, which one thread must keep."""
+        handles = [self.store.lock(f"many-{index}").acquire() for index in range(200)]
+        try:
+            beating = [thread for thread in threading.enumerate() if thread.name.startswith("store-lock")]
+            self.assertEqual(1, len(beating), [thread.name for thread in beating])
+            moment = time.time() - 3600
+            for handle in handles:
+                os.utime(handle.path, (moment, moment))
+            deadline = time.monotonic() + 20
+            lapsed = handles
+            while lapsed and time.monotonic() < deadline:
+                time.sleep(0.02)
+                lapsed = [handle for handle in lapsed if inspect_lock(handle.path)["heartbeat_age_seconds"] > 60]
+            self.assertEqual([], [handle.path.name for handle in lapsed])
+        finally:
+            for handle in reversed(handles):
+                handle.release()
+        self.assertEqual([], [handle.path.name for handle in handles if handle.path.exists() or handle.lost])
+
+    def test_a_lock_that_is_lost_or_whose_beat_fails_does_not_stop_the_others(self) -> None:
+        lost, failing, kept = (self.store.lock(name).acquire() for name in ("lost", "failing", "kept"))
+        try:
+            with mock.patch.object(failing, "_ownership", side_effect=RuntimeError("cannot be read")):
+                lost.path.unlink()
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not lost.lost:
+                    time.sleep(0.02)
+                self.assertTrue(lost.lost)
+                moment = time.time() - 3600
+                os.utime(kept.path, (moment, moment))
+                while time.monotonic() < deadline and inspect_lock(kept.path)["heartbeat_age_seconds"] > 60:
+                    time.sleep(0.02)
+                self.assertEqual("heartbeat_recent", inspect_lock(kept.path)["reason"])
+        finally:
+            for handle in (kept, failing, lost):
+                handle.release()
+        self.assertFalse(kept.path.exists() or failing.path.exists())
+
+    def test_a_released_lock_is_not_beaten_again(self) -> None:
+        handle = self.store.lock("released").acquire()
+        with mock.patch.object(handle, "_beat", wraps=handle._beat) as beat:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not beat.called:
+                time.sleep(0.01)
+            self.assertTrue(beat.called)
+            handle.release()
+            calls = beat.call_count
+            time.sleep(0.3)
+            self.assertEqual(calls, beat.call_count)
+
     def test_release_never_deletes_a_lock_this_handle_no_longer_owns(self) -> None:
         handle = self.store.lock("taken-over").acquire()
         record = json.loads(handle.path.read_text(encoding="utf-8"))

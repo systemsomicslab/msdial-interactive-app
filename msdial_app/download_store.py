@@ -52,7 +52,9 @@ from __future__ import annotations
 import contextlib
 import csv
 import hashlib
+import heapq
 import io
+import itertools
 import json
 import os
 import re
@@ -148,6 +150,71 @@ class MaterializationCollision(StoreError):
 # --------------------------------------------------------------------------------------------------
 
 
+class _Heartbeats:
+    """One thread that beats every lock this process holds, each at its own interval.
+
+    A collection takes every lock of an object before it decides, and an object holds every URL that served the
+    same bytes: the empty files of vendor raw folders make one object of a thousand URLs, so two thousand locks.
+    With a thread for each lock, those threads read and touched their files side by side in one folder, and taking
+    one more lock went from 0.03 s to 20 s.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._held: dict[StoreLock, int] = {}
+        self._due: list[tuple[float, int, StoreLock]] = []
+        self._entries = itertools.count()
+        self._beating: StoreLock | None = None
+        self._thread: threading.Thread | None = None
+
+    def add(self, lock: "StoreLock") -> None:
+        with self._changed:
+            self._schedule(lock)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="store-lock-heartbeat", daemon=True)
+                self._thread.start()
+            elif self._due[0][2] is lock:
+                self._changed.notify_all()
+
+    def remove(self, lock: "StoreLock") -> None:
+        """Stop beating the lock; on return no beat of it is under way."""
+        with self._changed:
+            self._held.pop(lock, None)
+            self._changed.wait_for(lambda: self._beating is not lock)
+
+    def _schedule(self, lock: "StoreLock") -> None:
+        entry = next(self._entries)
+        self._held[lock] = entry
+        heapq.heappush(self._due, (time.monotonic() + lock.heartbeat_seconds, entry, lock))
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                while not self._due or self._due[0][0] > time.monotonic():
+                    self._changed.wait(self._due[0][0] - time.monotonic() if self._due else None)
+                _at, entry, lock = heapq.heappop(self._due)
+                if self._held.get(lock) != entry:
+                    continue  # released since it was scheduled
+                self._beating = lock
+            go_on = True
+            try:
+                go_on = lock._beat()
+            except Exception:  # noqa: BLE001 - one lock's failed beat must not stop the others'
+                pass
+            finally:
+                with self._changed:
+                    self._beating = None
+                    if self._held.get(lock) == entry:
+                        if go_on:
+                            self._schedule(lock)
+                        else:
+                            del self._held[lock]
+                    self._changed.notify_all()
+
+
+_HEARTBEATS = _Heartbeats()
+
+
 class StoreLock:
     """An O_CREAT|O_EXCL lock file holding pid, host, job and a token, kept fresh by a heartbeat.
 
@@ -177,8 +244,6 @@ class StoreLock:
         self.first_holder: dict[str, Any] | None = None
         self._held = False
         self._lost = False
-        self._stop = threading.Event()
-        self._heartbeat: threading.Thread | None = None
 
     @property
     def lost(self) -> bool:
@@ -248,11 +313,7 @@ class StoreLock:
             self.token = token
             self._held = True
             self._lost = False
-            self._stop.clear()
-            self._heartbeat = threading.Thread(
-                target=self._beat, name=f"store-lock-{self.path.name}", daemon=True
-            )
-            self._heartbeat.start()
+            _HEARTBEATS.add(self)
             return self
 
     def ensure_held(self) -> None:
@@ -266,9 +327,7 @@ class StoreLock:
     def release(self) -> None:
         if not self._held:
             return
-        self._stop.set()
-        if self._heartbeat is not None:
-            self._heartbeat.join()
+        _HEARTBEATS.remove(self)
         self._held = False
         ownership = self._ownership(attempts=40)
         if ownership == "missing":
@@ -316,21 +375,22 @@ class StoreLock:
             return "ours" if isinstance(record, dict) and record.get("token") == self.token else "theirs"
         return "unreadable"
 
-    def _beat(self) -> None:
-        while not self._stop.wait(self.heartbeat_seconds):
-            ownership = self._ownership()
-            if ownership in {"missing", "theirs"}:
-                self._lost = True
-                return
-            if ownership == "unreadable":
-                continue  # a transient sharing conflict is not a lost lock; beat again next time
-            try:
-                os.utime(self.path)
-            except FileNotFoundError:
-                self._lost = True
-                return
-            except OSError:
-                continue
+    def _beat(self) -> bool:
+        """Keep the lock file fresh; False once the lock is lost, which ends its heartbeat."""
+        ownership = self._ownership()
+        if ownership in {"missing", "theirs"}:
+            self._lost = True
+            return False
+        if ownership == "unreadable":
+            return True  # a transient sharing conflict is not a lost lock; beat again next time
+        try:
+            os.utime(self.path)
+        except FileNotFoundError:
+            self._lost = True
+            return False
+        except OSError:
+            pass
+        return True
 
     def _break_stale(self, judged: dict[str, Any]) -> bool:
         """Remove a stale lock, but only the one that was judged: never a fresh one created since.
