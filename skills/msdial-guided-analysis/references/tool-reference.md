@@ -118,7 +118,7 @@ Common keys:
   "execute_automatic_rt_correction": true,
   "automatic_rt_correction_reference_file_id": -1,
   "automatic_rt_correction_minimum_anchors": 3,
-  "automatic_rt_correction_maximum_anchors": 6,
+  "automatic_rt_correction_maximum_anchors": 12,
   "automatic_rt_correction_minimum_sample_coverage": 0.5,
   "rt_correction_anchor_path": "D:/anchors.txt",
   "rt_correction_peak_selection_mode": "HighestIntensity",
@@ -140,6 +140,12 @@ annotation and applies a piecewise-linear map only during alignment. `-1`
 selects the reference file automatically. The Console retains
 `automatic_alignment_rt_correction_summary.tsv` and
 `automatic_alignment_rt_correction_anchors.tsv` as audit evidence.
+
+`automatic_rt_correction_maximum_anchors` is 12 when the answers switch the
+correction on without it. To repeat an earlier run, give the number it used
+(its `workflow-settings.json` has it): before 0.5.83 the start value was 6. A
+parameter template or a workset that switches the correction on without a number
+still means 6, as the Console does. The plan's `answers` show the number.
 
 The anchor answers of MsdialWorkbench#845 are the automatic correction's own,
 not the legacy `rt_correction_*` keys, and each is written to the method file
@@ -180,8 +186,8 @@ scale is floored at the MS1 cycle around the anchor. 0 keeps the run-wide test
 only. It is written to the method file only when given; left
 out, a Console with #826 uses its default of 1.5 min and an older Console is
 never handed the key. Setting it with a Console that predates #826 is refused.
-Interactive's defaults do not turn automatic RT correction on and keep 6
-anchors; a campaign profile enables it with `execute_automatic_rt_correction`
+Interactive's defaults do not turn automatic RT correction on; a campaign
+profile enables it with `execute_automatic_rt_correction`
 and `automatic_rt_correction_maximum_anchors`. A public-repository reanalysis
 that turns it on is refused with a Console that predates #826, also when the
 window is left unset. The zero-threshold diagnostic

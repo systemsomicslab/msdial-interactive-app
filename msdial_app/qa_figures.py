@@ -234,7 +234,7 @@ FIGURES: dict[str, dict[str, str]] = {
         "file": "07_rt_correction_offsets.svg",
         "title": "Automatic RT correction: anchor offsets per injection",
         "caption": "Each anchor's observed minus reference retention time, in seconds, against its reference retention time, per injection, from the Console's RT-correction audit.",
-        "how": "Filled points are anchors the correction used, joined by a line; hollow points were not used (rejected as outliers or not matched well enough). Offsets of a few seconds on a smooth curve mean stable chromatography; a Blank borrows its nearest sample's correction.",
+        "how": "Filled points are anchors the correction used, joined by a line; hollow points were not used (rejected as outliers or not matched well enough). Offsets of a few seconds on a smooth curve mean stable chromatography; a Blank with no anchor used borrows its nearest sample's correction.",
     },
     "08": {
         "file": "08_lipid_class_totals.svg",
@@ -1637,7 +1637,11 @@ def rt_correction_figure(runs: Sequence[RunQa], colors: dict[str, str] | None = 
     notes = [f"{run.label}: {run.anchor_note}" if len(runs) > 1 else run.anchor_note
              for run in runs if run.anchor_note]
     note = "; ".join(notes)
+    # MsdialWorkbench#1051: a Blank corrected with its own user anchors shows them as a sample does.
+    own_anchor_blank = any(item.category == "Blank" and run.anchor_models.get(item.file) == "DetectedAnchors"
+                           for run in with_anchors for item in run.injections)
     subtitle = ("Observed minus reference RT of each anchor; a Blank uses its nearest sample's model"
+                + (", or its own named anchors" if own_anchor_blank else "")
                 + (f". {note[:1].upper()}{note[1:]}" if note else ""))
     top = draw_header(canvas, left, width - MARGIN, info["title"], subtitle, legend)
     label_width = tick_label_width(y_ticks, y_step) + 8

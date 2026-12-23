@@ -4,6 +4,31 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.83] - Unreleased
+
+Follows MsdialWorkbench#1051, #1054 and #1064 in the automatic RT correction.
+
+### Changed
+- A new analysis starts with at most 12 automatic RT anchors instead of 6, on the page and in a guided plan,
+  as a new MS-DIAL project does. The number is always written to the method file. The correction itself stays
+  off by default.
+- A number named in a parameter template, a workset, a saved page state or the answers is kept. A template, a
+  workset, a saved page state or an earlier run's recorded answers that switch the correction on without a number
+  still mean 6, which the Console runs then; the page says so when it loads such a template.
+- A plan's answers now name the number, so a run's `guided-answers.json` and a workset saved from it repeat it.
+- Answers given again by hand from an earlier run without a number are new answers and get 12: name the number.
+
+### Fixed
+- RT correction review: a Blank corrected with its own named anchors (model source `DetectedAnchors`) is read as a
+  sample is, so an anchor a test rejected there is a rejection. Its `BlankAnchorTooLow` and `BlankAutomaticNotUsed`
+  anchors are not used by design. Other Blanks, and audits of earlier Consoles, read as before.
+- `OffBothSides` counts as a rejection by the outlier test in the review, Table S1 and the Methods text.
+- The Methods text and QA figure 07 say when Blanks were corrected with their own named anchors.
+
+### Added
+- The review names `automatic_alignment_rt_correction_report.html`, the page the Console writes, when it is this
+  run's own.
+
 ## [0.5.82] - Unreleased
 
 - Apply [campaign-authorized IC separation](docs/campaign-ic-separation.md) for eight

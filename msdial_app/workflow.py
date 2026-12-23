@@ -199,7 +199,8 @@ AUTOMATIC_RT_CORRECTION_LOCAL_SUPPORT_METHOD_KEY = "automatic rt correction loca
 AUTOMATIC_RT_CORRECTION_CONSOLE_DEFAULT_LOCAL_SUPPORT_RT_WINDOW = 1.5
 # One set of defaults for the template reader, the validator and the method writer. The
 # validator used to default an absent tolerance to 0 and refuse it, while the writer would
-# have written 0.5 for the same state.
+# have written 0.5 for the same state. They are the Console's own: what a method file, or a
+# state, that switches the correction on without naming a setting runs with.
 AUTOMATIC_RT_CORRECTION_DEFAULTS: dict[str, Any] = {
     "automatic_rt_correction_reference_file_id": -1,
     "automatic_rt_correction_rt_bin_width": 0.5,
@@ -216,6 +217,12 @@ AUTOMATIC_RT_CORRECTION_DEFAULTS: dict[str, Any] = {
     "automatic_rt_correction_reference_centrality_weight": 0.35,
     "automatic_rt_correction_interpolate_blanks_by_analytical_order": True,
 }
+AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS = "automatic_rt_correction_maximum_anchors"
+# A new analysis starts with at most 12 automatic anchors, as a new MS-DIAL project and the Console's
+# `template lcms` do since MsdialWorkbench#1064. It is always written to the method file. The Console
+# itself still takes 6 where a method file switches the correction on without a number
+# (AUTOMATIC_RT_CORRECTION_DEFAULTS), and so does everything saved or imported here.
+AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS = 12
 # The Console reads these as whole numbers and keeps its default for anything else, so a
 # fractional value must be refused here rather than truncated: truncating it validated one
 # number while the method file carried another.
@@ -1632,6 +1639,10 @@ def load_parameter_template(
                 rows.append(row)
         return rows
 
+    # Read as the Console reads it (template_switch): a spelling it would ignore is refused, not guessed.
+    automatic_rt_correction = template_switch(
+        values, "execute automatic rt correction for alignment", False, template_path
+    )
     machine = value("machine category", "ionization").casefold()
     project_type = "gcms" if "gc" in machine or value("ionization").casefold() == "ei" else "lcms"
     target_omics = value("target omics", default="Metabolomics")
@@ -1653,10 +1664,7 @@ def load_parameter_template(
         "alignment_rt_tolerance": number("retention time tolerance for alignment", default=0.1),
         "alignment_ms1_tolerance": number("ms1 tolerance for alignment", default=0.015),
         "alignment_light_mode": boolean("alignment light mode"),
-        # Read as the Console reads it (template_switch): a spelling it would ignore is refused, not guessed.
-        "execute_automatic_rt_correction": template_switch(
-            values, "execute automatic rt correction for alignment", False, template_path
-        ),
+        "execute_automatic_rt_correction": automatic_rt_correction,
         # automatic_rt_correction_value, not int(): int() truncated 2.9 to 2, which then passed
         # validation, and raised on nan and inf.
         "automatic_rt_correction_reference_file_id": automatic_rt_correction_value(
@@ -1681,11 +1689,17 @@ def load_parameter_template(
                 default=AUTOMATIC_RT_CORRECTION_DEFAULTS["automatic_rt_correction_minimum_anchors"],
             ),
         ),
+        # A template that switches the correction on without a number means the Console's 6. One that does
+        # not switch it on says nothing about it, so the number is a new analysis's.
         "automatic_rt_correction_maximum_anchors": automatic_rt_correction_value(
             "automatic_rt_correction_maximum_anchors",
             number(
                 "automatic rt correction maximum anchors",
-                default=AUTOMATIC_RT_CORRECTION_DEFAULTS["automatic_rt_correction_maximum_anchors"],
+                default=(
+                    AUTOMATIC_RT_CORRECTION_DEFAULTS[AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS]
+                    if automatic_rt_correction
+                    else AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS
+                ),
             ),
         ),
         "automatic_rt_correction_minimum_sample_coverage": number(
@@ -1827,6 +1841,13 @@ def load_parameter_template(
         "selected_lipids": searched_lipids,
         "selected_adducts": searched_adducts,
         "lipid_queries": lipid_queries,
+        # Said to the person, whose Maximum anchors then shows another number than a new analysis's.
+        "notes": [
+            "This parameter template switches automatic RT correction on without naming the maximum anchors, so "
+            f"Maximum anchors is {AUTOMATIC_RT_CORRECTION_DEFAULTS[AUTOMATIC_RT_CORRECTION_MAXIMUM_ANCHORS]}, as in "
+            "the MS-DIAL Console. A new analysis starts with "
+            f"{AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS}."
+        ] if automatic_rt_correction and not value("automatic rt correction maximum anchors").strip() else [],
     }
 
 

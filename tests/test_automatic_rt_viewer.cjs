@@ -12,6 +12,28 @@ const elements = {
   "#rtAuditExtractEic": { addEventListener() {} },
   "#automaticRtReview": { hidden: true, innerHTML: "" },
 };
+// A new analysis starts with the number workflow.py states, on the page and where the box is emptied; a saved
+// page state that switches the correction on without a number means the Console's 6.
+const python = fs.readFileSync(path.join(__dirname, "../msdial_app/workflow.py"), "utf8");
+const page = fs.readFileSync(path.join(__dirname, "../static/index.html"), "utf8");
+const start = python.match(/^AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS = (\d+)/m)[1];
+const consoleDefault = python.match(/"automatic_rt_correction_maximum_anchors": (\d+),/)[1];
+assert.deepEqual([start, consoleDefault], ["12", "6"]);
+assert.equal(page.match(/id="automaticRtMaximumAnchors"[^>]* value="(\d+)"/)[1], start);
+assert.equal(source.match(/const NEW_ANALYSIS_MAXIMUM_ANCHORS = (\d+);/)[1], start);
+assert.equal(source.match(/const CONSOLE_DEFAULT_MAXIMUM_ANCHORS = (\d+);/)[1], consoleDefault);
+const restored = (saved) => {
+  const boxes = {};
+  const restore = vm.createContext({ RT_WORKSPACE_STORAGE_KEY: "key", CONSOLE_DEFAULT_MAXIMUM_ANCHORS: Number(consoleDefault),
+    state: {}, localStorage: { removeItem() {} }, sessionStorage: { getItem: () => JSON.stringify(saved) },
+    $: (selector) => (boxes[selector] ??= { value: "page" }) });
+  const body = source.slice(source.indexOf("function restoreRtWorkspaceState("), source.indexOf('  $("#executeRtCorrection").checked = Boolean(saved'));
+  vm.runInContext(`${body}}\nrestoreRtWorkspaceState();`, restore);
+  return boxes["#automaticRtMaximumAnchors"]?.value;
+};
+assert.equal(restored({ execute_automatic_rt_correction: true }), 6);
+assert.equal(restored({ execute_automatic_rt_correction: true, automatic_rt_correction_maximum_anchors: 9 }), 9);
+assert.ok([undefined, "page"].includes(restored({ execute_automatic_rt_correction: false })), "The page's own start value stays");
 const context = vm.createContext({
   state: { automaticRtReview: null },
   $: (selector) => elements[selector],

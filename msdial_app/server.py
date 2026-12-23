@@ -39,6 +39,7 @@ from .agent_workflow import (
     estimate_peak_height,
     current_peak_tuning_profile,
     estimate_peak_height_range,
+    name_automatic_rt_maximum_anchors,
     select_peak_tuning_representative,
 )
 from .console_management import (
@@ -1402,7 +1403,7 @@ def _read_guided_answers(run_directory: str) -> dict:
             "Pass answers explicitly."
         )
     payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    return dict(payload.get("answers") or {})
+    return name_automatic_rt_maximum_anchors(dict(payload.get("answers") or {}), saved=True)
 
 
 def _register_download(path: str | Path) -> str:
@@ -2069,6 +2070,11 @@ class Handler(BaseHTTPRequestHandler):
                 source_run = str(body.get("run_directory", "")).strip()
                 if source_run and not answers:
                     answers = _read_guided_answers(source_run)
+                # Saved with its number, which the start value of the version that reads it cannot change.
+                answers = name_automatic_rt_maximum_anchors(
+                    {**answers, "workflow_overrides": body.get("workflow_overrides") or answers.get("workflow_overrides")},
+                    saved=False,
+                )
                 saved = save_workset(
                     body.get("name", ""),
                     answers,

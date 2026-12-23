@@ -20,6 +20,8 @@ SUMMARY = "automatic_alignment_rt_correction_summary.tsv"
 ANCHORS = "automatic_alignment_rt_correction_anchors.tsv"
 # MsdialWorkbench#845: the anchor library's False rows as a Hybrid run applied them.
 EXCLUSIONS = "automatic_alignment_rt_correction_exclusions.tsv"
+# MsdialWorkbench#1054: the same audit as a page to read.
+REPORT = "automatic_alignment_rt_correction_report.html"
 METHOD_KEYS = "method.keys.json"
 METHOD = "method.txt"
 AUTOMATIC_RT_KEY = "execute automatic rt correction for alignment"
@@ -29,7 +31,11 @@ OUTLIER_MAD_THRESHOLD_KEY = "automatic rt correction outlier mad threshold"
 # file's anchors (#810, and #826 where an anchor has too few neighbours), LocalOutlier against the
 # median of the offsets of the other compounds matched in the file within the local support window
 # (#826; co-eluting reference candidates count as one compound, the anchor's own left out).
-OUTLIER_STATUSES = ("LocalOutlier", "MadOutlier")
+# OffBothSides (MsdialWorkbench#1064) is an automatic anchor that passed those two and whose shift lies
+# outside what the nearest compounds before it and those after it (up to three each) show. The audit names that
+# test only where it rejected an anchor ("Outlier test" BothSides), so a run without one does not show
+# whether its Console had it.
+OUTLIER_STATUSES = ("LocalOutlier", "MadOutlier", "OffBothSides")
 # Columns MsdialWorkbench#826 appended after the ones #810 wrote. Every reader here addresses columns
 # by name, so a pre-#826 audit, which has none of them, reads as it always did.
 LOCAL_SUPPORT_ANCHOR_COLUMNS = (
@@ -216,6 +222,15 @@ def _rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE))
 
 
+def report_current(root: str | Path) -> bool:
+    """Whether the audit's page (REPORT) beside an audit is this run's own, not one an earlier run left."""
+    path, keys = Path(root) / REPORT, Path(root) / METHOD_KEYS
+    try:
+        return path.is_file() and (not keys.is_file() or path.stat().st_mtime >= keys.stat().st_mtime)
+    except OSError:
+        return False
+
+
 def exclusions_current(root: str | Path, summary_rows: Iterable[dict[str, str]] | None = None) -> bool:
     """Whether the exclusions file beside an audit is this run's own (MsdialWorkbench#845).
 
@@ -250,6 +265,8 @@ def unproven() -> dict[str, Any]:
         "files_audited": 0,
         "selected_anchor_count": 0,
         "corrected_file_count": 0,
+        # MsdialWorkbench#1051: the Blanks among them, each corrected with its own user anchors.
+        "corrected_blank_count": 0,
         "model_sources": {},
         "reason": "retained_evidence_missing",
         "outlier_test": "",
@@ -412,6 +429,11 @@ def automatic_rt_correction_proof(
             "files_audited": len(summary_rows),
             "selected_anchor_count": len(selected_anchor_ids),
             "corrected_file_count": len(corrected_ids),
+            "corrected_blank_count": sum(
+                1 for row in summary_rows
+                if str(row.get("File ID") or "").strip() in corrected_ids
+                and str(row.get("File type") or "").strip().casefold() == "blank"
+            ),
             "model_sources": model_sources,
             "run_kind": "Preview" if is_preview else (next(iter(run_kinds)) if run_kinds else ""),
             "anchor_mode": str(first.get("Anchor mode") or "").strip() or "Automatic",

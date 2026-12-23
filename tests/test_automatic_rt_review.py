@@ -272,6 +272,75 @@ class AutomaticRtReviewTests(unittest.TestCase):
         self.assertIn("Rejected anchors require review: MadOutlier (1), NonMonotonic (1), SomeFutureStatus (1)", result["warnings"])
         self.assertEqual({"BlankInterpolateByOrder": 1}, result["blank_status_counts"])
 
+    def _write_own_anchor_blank(self, blank_model="DetectedAnchors"):
+        # MsdialWorkbench#1051: a Blank corrected with two of its own user anchors.
+        self.summary.write_text(SUMMARY + f"2\tBlank-1\tBlank\t3\t5\t6\t2\t{blank_model}\t0\t0.02\t0.05\t\n", encoding="utf-8")
+        rows = (("1", "User", "True", "Used"), ("2", "User", "True", "Used"), ("3", "User", "False", "NonMonotonic"),
+                ("4", "User", "False", "BlankAnchorTooLow"), ("5", "Automatic", "False", "BlankAutomaticNotUsed"),
+                ("6", "User", "False", "Missing"), ("7", "Automatic", "False", "Missing"))
+        self.anchors.write_text(
+            ANCHORS.splitlines()[0] + "\tAnchor source\n"
+            + "".join(line + "\tUser\n" for line in ANCHORS.splitlines()[1:5])
+            + "".join(
+                f"2\tBlank-1\t{number}\t{number}00\t{number}\t"
+                + ("\t\t0" if status == "Missing" else f"{number}.05\t-0.05\t0.6")
+                + f"\t1\t{used}\t{status}\t{source}\n"
+                for number, source, used, status in rows
+            ),
+            encoding="utf-8")
+
+    def test_a_blank_corrected_with_its_own_anchors_is_read_as_a_sample(self):
+        self._write_own_anchor_blank()
+        result = read_automatic_rt_review(self.root)
+        self.assertEqual(
+            ["used", "used", "rejected", "blank", "blank", "unmatched", "blank"],
+            [item["category"] for item in result["anchors"] if item["file_id"] == "2"])
+        self.assertEqual({"NonMonotonic": 1}, result["rejected_status_counts"])
+        self.assertIn("Rejected anchors require review: NonMonotonic (1)", result["warnings"])
+        self.assertEqual({"BlankAnchorTooLow": 1, "BlankAutomaticNotUsed": 1, "Missing": 1}, result["blank_status_counts"])
+        self.assertTrue(result["files"][2]["model_reconstructable"])
+        notes = " ".join(result["notes"])
+        self.assertIn("lower than a tenth of its usual (median) height", notes)
+        self.assertIn("corrected only with anchors a person named", notes)
+        self.assertIn("1 Blank file(s) were corrected with their own user anchors", notes)
+        self.assertIn("in non-Blank files and in Blanks corrected with their own anchors", notes)
+        self.assertNotIn("its own anchors never fit it", notes)
+
+    def test_a_blank_with_its_neighbours_model_keeps_every_record_unused_by_design(self):
+        self._write_own_anchor_blank("NearestBlank")
+        self.anchors.write_text(self.anchors.read_text(encoding="utf-8").replace("\tTrue\tUsed\tUser\n2", "\tFalse\tBlankInterpolateByOrder\tUser\n2"), encoding="utf-8")
+        result = read_automatic_rt_review(self.root)
+        self.assertEqual({"blank"}, {item["category"] for item in result["anchors"]
+                                     if item["file_id"] == "2" and not item["used"]})
+        self.assertEqual({}, result["rejected_status_counts"])
+
+    def test_an_audit_without_the_new_statuses_reads_as_before(self):
+        self.summary.write_text(SUMMARY + "2\tBlank-1\tBlank\t3\t5\t1\t0\tNearestBlank\t0\t0\t0\t\n", encoding="utf-8")
+        with self.anchors.open("a", encoding="utf-8") as handle:
+            handle.write("1\tSample-1\t4\t400\t5\t\t\t0\t0.6\tFalse\tMissing\n")
+            handle.write("2\tBlank-1\t1\t100\t2\t2.05\t-0.05\t0.6\t1\tFalse\tBlankInterpolateByOrder\n")
+        result = read_automatic_rt_review(self.root)
+        self.assertEqual([
+            "1 anchor record(s) in non-Blank files matched no single peak within the tolerances: Missing (1). "
+            "They never reached a model; they have no sample RT and remain in the table as N/A.",
+            "1 anchor record(s) are in Blank files, not used by design: BlankInterpolateByOrder (1). A Blank's model "
+            "comes from neighbouring injections, or it keeps its original RT; its own anchors never fit it.",
+        ], [note for note in result["notes"] if "anchor record(s)" in note])
+        self.assertNotIn("OffBothSides", json.dumps(result))
+        self.assertEqual("", result["report_file"])
+
+    def test_the_page_the_console_writes_is_named_when_it_is_this_runs(self):
+        # MsdialWorkbench#1054.
+        report = self.root / "automatic_alignment_rt_correction_report.html"
+        report.write_text("<html></html>", encoding="utf-8")
+        recorded = (self.root / "method.keys.json").stat().st_mtime
+        for age, named in ((1, True), (-60, False)):
+            with self.subTest(named=named):
+                os.utime(report, (recorded + age, recorded + age))
+                result = read_automatic_rt_review(self.root)
+                self.assertEqual(report.name if named else "", result["report_file"])
+                self.assertEqual(named, any(report.name in note for note in result["notes"]))
+
     def test_a_rejected_anchor_without_rt_is_still_warned(self):
         # Only Missing and Ambiguous explain an absent RT.
         with self.anchors.open("a", encoding="utf-8") as handle:

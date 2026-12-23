@@ -80,6 +80,10 @@ const DEFAULT_LBM_SETTINGS = {
   use_rt_scoring: false,
   use_rt_filtering: false,
 };
+// workflow.AUTOMATIC_RT_CORRECTION_NEW_ANALYSIS_MAXIMUM_ANCHORS: what a new analysis starts with. A saved state
+// that switches the correction on without a number means the Console's own 6 (restoreRtWorkspaceState).
+const NEW_ANALYSIS_MAXIMUM_ANCHORS = 12;
+const CONSOLE_DEFAULT_MAXIMUM_ANCHORS = 6;
 const RT_WORKSPACE_STORAGE_KEY = "msdialInteractive.rtCorrectionWorkspace.v1";
 // The states in which a backend job is still live, and polled on: server.LIVE_JOB_STATUSES. A repository
 // download that waits while another lease fetches or extracts an object of the accession download store
@@ -178,7 +182,7 @@ function workflow() {
     automatic_rt_correction_rt_bin_width: numberField("#automaticRtBinWidth", 0.5),
     automatic_rt_correction_match_rt_tolerance: numberField("#automaticRtMatchTolerance", 0.5),
     automatic_rt_correction_minimum_anchors: numberField("#automaticRtMinimumAnchors", 3),
-    automatic_rt_correction_maximum_anchors: numberField("#automaticRtMaximumAnchors", 6),
+    automatic_rt_correction_maximum_anchors: numberField("#automaticRtMaximumAnchors", NEW_ANALYSIS_MAXIMUM_ANCHORS),
     automatic_rt_correction_minimum_sample_coverage: numberField("#automaticRtMinimumSampleCoverage", 0.5),
     automatic_rt_correction_intensity_quantile: numberField("#automaticRtIntensityQuantile", 0.75),
     automatic_rt_correction_maximum_peak_width_quantile: numberField("#automaticRtMaximumPeakWidthQuantile", 0.5),
@@ -1065,6 +1069,7 @@ function applyLoadedParameterTemplate(result) {
   Object.entries(controls).forEach(([key, id]) => setTemplateControl(id, values[key]));
   setTemplateControl("alignmentLightMode", values.alignment_light_mode, true);
   setTemplateControl("executeAutomaticRtCorrection", values.execute_automatic_rt_correction, true);
+  if (result.notes?.length) showImportMessages(result.notes);
   applyTemplateLegacyRtCorrection(values);
   setTemplateControl(
     "automaticRtInterpolateBlanks",
@@ -1760,7 +1765,8 @@ function restoreRtWorkspaceState() {
     automaticRtBinWidth: saved.automatic_rt_correction_rt_bin_width,
     automaticRtMatchTolerance: saved.automatic_rt_correction_match_rt_tolerance,
     automaticRtMinimumAnchors: saved.automatic_rt_correction_minimum_anchors,
-    automaticRtMaximumAnchors: saved.automatic_rt_correction_maximum_anchors,
+    automaticRtMaximumAnchors: saved.automatic_rt_correction_maximum_anchors
+      ?? (saved.execute_automatic_rt_correction ? CONSOLE_DEFAULT_MAXIMUM_ANCHORS : undefined),
     automaticRtMinimumSampleCoverage: saved.automatic_rt_correction_minimum_sample_coverage,
     automaticRtIntensityQuantile: saved.automatic_rt_correction_intensity_quantile,
     automaticRtMaximumPeakWidthQuantile: saved.automatic_rt_correction_maximum_peak_width_quantile,
@@ -2679,7 +2685,7 @@ function rtAuditPlot(series, xLabel, yLabel, { zero = true, nonnegative = false,
   </svg>`;
 }
 
-// "rejected" by the model, "unmatched" to any single peak, "blank" (never used by design), or "used".
+// "rejected" by the model, "unmatched" to any single peak, "blank" (in a Blank, not used by design), or "used".
 function rtAuditCategory(anchor) {
   return anchor.category || (anchor.used ? "used" : "rejected");
 }
