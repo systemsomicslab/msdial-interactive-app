@@ -521,6 +521,13 @@ def _methods_text(
             or automatic_rt_evidence.get("reference_file_id")
         )
         sources = automatic_rt_evidence.get("model_sources") or {}
+        # MsdialWorkbench#1051. The tenth is a constant of the Console, not a setting.
+        corrected_blanks = int(automatic_rt_evidence.get("corrected_blank_count", 0))
+        own_anchor_blanks = (
+            f"The files corrected from their own anchors include {corrected_blanks} Blank file(s), corrected from "
+            "the named anchors detected in them alone; a named anchor counted in a Blank only when its peak was at "
+            "least a tenth as high as its median height in the non-Blank files. "
+        ) if corrected_blanks else ""
         blank_models = int(sources.get("InterpolatedBlank", 0)) + int(sources.get("NearestBlank", 0))
         uncorrected = int(sources.get("Uncorrected", 0))
         others = max(int(automatic_rt_evidence.get("files_audited", 0)) - 1, 0)
@@ -560,7 +567,7 @@ def _methods_text(
             f"own anchors ({automatic_rt_evidence.get('selected_anchor_count', 0)} distinct "
             f"anchor(s) used), {blank_models} Blank file(s) took an interpolated or "
             f"nearest-sample model, and {uncorrected} kept their original retention times. "
-            f"{axis}; per-file peak lists and annotation retention-time evidence keep the "
+            f"{own_anchor_blanks}{axis}; per-file peak lists and annotation retention-time evidence keep the "
             "measured retention times. The per-file models and anchor evidence are documented "
             "in Supplementary Table S1 and the retained automatic RT-correction TSV files."
         )
@@ -1283,6 +1290,14 @@ def _automatic_rt_outlier_sentence(evidence: dict[str, Any]) -> str:
     threshold = float(evidence.get("outlier_mad_threshold") or 0)
     counts = evidence.get("outlier_status_counts") or {}
     local, run_wide = int(counts.get("LocalOutlier", 0)), int(counts.get("MadOutlier", 0))
+    # MsdialWorkbench#1064: said only where it rejected an anchor, as the audit shows the test nowhere else.
+    both = int(counts.get("OffBothSides", 0))
+    both_sides = (
+        " An automatic anchor that passed was also rejected when its offset lay outside the range between the "
+        "median offset of the up to three nearest compounds before it and that of those after it by more than "
+        f"{threshold:g} times the MS1 cycle time around it; {both} anchor match(es) were rejected by this test."
+        if both else ""
+    )
     scale = (
         f"by more than {threshold:g} times a robust scale, 1.4826 times the median absolute "
         "deviation but no less than the MS1 cycle time around the anchor"
@@ -1298,11 +1313,11 @@ def _automatic_rt_outlier_sentence(evidence: dict[str, Any]) -> str:
             "unknown; isotope peaks, adducts) counted as one compound, at their median "
             "offset, and the anchor's own compound was not counted as support for it; "
             f"{local} anchor match(es) were rejected by the local test and {run_wide} by the "
-            "file-wide test."
+            "file-wide test." + both_sides
         )
     return (
         " An anchor was rejected when its offset differed from the median offset of the file's "
-        f"anchors {scale}; {run_wide} anchor match(es) were rejected."
+        f"anchors {scale}; {run_wide} anchor match(es) were rejected." + both_sides
     )
 
 

@@ -312,10 +312,11 @@
           <div class="form-grid">
             <label>Reference file ID (-1 = automatic)<input id="automaticRtReferenceFileId" type="number" step="1" value="-1"></label>
             <label>Minimum anchors<input id="automaticRtMinimumAnchors" type="number" min="2" step="1" value="3"></label>
-            <label>Maximum anchors<input id="automaticRtMaximumAnchors" type="number" min="2" step="1" value="6"></label>
+            <label>Maximum anchors<input id="automaticRtMaximumAnchors" type="number" min="2" step="1" value="12" title="A new analysis starts with 12. A parameter template that switches the correction on without a number means 6, as in the MS-DIAL Console."></label>
             <label>Minimum sample coverage<input id="automaticRtMinimumSampleCoverage" type="number" min="0" max="1" step="0.05" value="0.5"></label>
-            <label class="check"><input id="automaticRtInterpolateBlanks" type="checkbox" checked> Interpolate Blank correction by analytical order</label>
+            <label class="check" title="A Blank in which at least two of the anchors you named are found is corrected with those; this is for the other Blanks."><input id="automaticRtInterpolateBlanks" type="checkbox" checked> Interpolate Blank correction by analytical order</label>
           </div>
+          <p id="automaticRtTemplateNote" class="issue warning" hidden></p>
           <details>
             <summary><strong>Anchor quality and matching settings</strong></summary>
             <div class="form-grid">

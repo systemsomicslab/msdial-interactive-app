@@ -2307,10 +2307,32 @@ class WorkflowTests(unittest.TestCase):
 
         for key, default in AUTOMATIC_RT_CORRECTION_DEFAULTS.items():
             with self.subTest(key=key):
-                self.assertEqual(default, loaded[key])
+                # A new analysis starts with 12 anchors; a state that switches the correction on without a
+                # number is written as the Console's own 6.
+                start = 12 if key == "automatic_rt_correction_maximum_anchors" else default
+                self.assertEqual(start, loaded[key])
                 label = key.replace("automatic_rt_correction_", "automatic rt correction ").replace("_", " ")
                 self.assertIn(label, AUTOMATIC_RT_CORRECTION_METHOD_KEYS)
                 self.assertEqual(str(default).casefold(), written[label].casefold())
+
+    def test_a_template_keeps_the_maximum_anchors_it_means(self) -> None:
+        on = "Execute automatic RT correction for alignment: True\n"
+        number = "Automatic RT correction maximum anchors:"
+        for text, expected, noted in (
+            ("Ion mode: Positive\n", 12, False),
+            ("Execute automatic RT correction for alignment: False\n", 12, False),
+            (on, 6, True),
+            (on + f"{number}\n", 6, True),
+            (on + f"{number} 6\n", 6, False),
+            (on + f"{number} 9\n", 9, False),
+            (f"{number} 6\n", 6, False),
+        ):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as temporary:
+                template = Path(temporary) / "method.txt"
+                template.write_text(text, encoding="ascii")
+                result = load_parameter_template(template)
+                self.assertEqual(expected, result["workflow"]["automatic_rt_correction_maximum_anchors"])
+                self.assertEqual(noted, any("Maximum anchors was set to 6" in note for note in result["notes"]))
 
     def test_reads_adduct_resources(self) -> None:
         resource = (

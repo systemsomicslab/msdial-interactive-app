@@ -17,6 +17,7 @@ from .automatic_rt_evidence import (
     OUTLIER_TEST_OFF,
     OUTLIER_TEST_RUN_WIDE_FLOORED,
     OUTLIER_TEST_RUN_WIDE_MAD,
+    REPORT,
     SUMMARY,
     automatic_rt_correction_proof,
     discarded_method_keys,
@@ -24,6 +25,7 @@ from .automatic_rt_evidence import (
     has_local_support_columns,
     proof_reason_phrase,
     read_method_key_record,
+    report_current,
 )
 
 
@@ -31,14 +33,30 @@ SUMMARY_COLUMNS = {"File ID", "File name", "File type", "Analytical order", "Use
 ANCHOR_COLUMNS = {"File ID", "Anchor ID", "m/z", "Reference RT (min)", "Original RT (min)", "Quality score", "Used", "Status"}
 # Anchor statuses the Console writes for a record it never meant to use. A Blank file's model
 # is interpolated from, or copied from, neighbouring injections, or it keeps its original RT;
-# its own anchors never fit it, so every anchor record in a Blank is unused by design. Missing
-# and Ambiguous records matched no single peak and so never reached the model. Only the others
-# (MadOutlier and, from MsdialWorkbench#826, LocalOutlier - OUTLIER_STATUSES - NonMonotonic,
-# InsufficientAnchors, and any status this viewer does not know) are rejections a reviewer has to
-# look at. The columns #826 appended (automatic_rt_evidence.LOCAL_SUPPORT_ANCHOR_COLUMNS and
-# LOCAL_SUPPORT_SUMMARY_COLUMNS) are read by name where present and are None in an older audit;
-# the required column sets below are #810's and stay so.
-BLANK_ANCHOR_STATUSES = {"BlankInterpolateByOrder", "BlankNotCorrected"}
+# its own anchors do not fit it, so every anchor record in such a Blank is unused by design. The
+# exception is a Blank corrected with its own user anchors (MsdialWorkbench#1051, model source
+# DetectedAnchors): there a user anchor is judged as in a sample, and only the anchors that never
+# counted are unused by design (BlankAnchorTooLow, BlankAutomaticNotUsed, or an automatic anchor
+# without a peak). Missing and Ambiguous records matched no single peak and so never reached the
+# model. Only the others (OUTLIER_STATUSES, NonMonotonic, InsufficientAnchors, and any status this
+# viewer does not know) are rejections a reviewer has to look at. The columns #826 appended
+# (automatic_rt_evidence.LOCAL_SUPPORT_ANCHOR_COLUMNS and LOCAL_SUPPORT_SUMMARY_COLUMNS) are read by
+# name where present and are None in an older audit; the required column sets below are #810's and
+# stay so.
+BLANK_ANCHOR_STATUSES = {
+    "BlankInterpolateByOrder", "BlankNotCorrected", "BlankAnchorTooLow", "BlankAutomaticNotUsed",
+}
+# What the MsdialWorkbench#1051 statuses mean, for the note on the Blanks' records.
+BLANK_STATUS_MEANINGS = {
+    "BlankAnchorTooLow": (
+        "the anchor's peak in the Blank is lower than a tenth of its usual (median) height in the other files, "
+        "so it can be noise or carry-over."
+    ),
+    "BlankAutomaticNotUsed": (
+        "an automatic anchor found in a Blank that was corrected with its own user anchors; a Blank is "
+        "corrected only with anchors a person named."
+    ),
+}
 # MissingInReference (MsdialWorkbench#845) is a user anchor the reference file did not show: it has no
 # reference RT, so it never reached a model either.
 UNMATCHED_ANCHOR_STATUSES = {"Missing", "Ambiguous", "MissingInReference"}
@@ -54,8 +72,8 @@ NOT_JUDGED_ANCHOR_STATUSES = {"Detected"}
 # The file's analysis batch, which a Console that keeps Blank interpolation within a batch appends to the
 # summary audit. Read when present; "" otherwise.
 ANALYSIS_BATCH_COLUMN = "Analysis batch"
-# Anchor statuses that are a test's rejection of the anchor in a file (MadOutlier, LocalOutlier,
-# NonMonotonic, InsufficientAnchors and any status this viewer does not know): the "rejected" category.
+# Anchor statuses that are a test's rejection of the anchor in a file (OUTLIER_STATUSES, NonMonotonic,
+# InsufficientAnchors and any status this viewer does not know): the "rejected" category.
 # MsdialWorkbench#876: how the Console chose the reference file, in every summary row, and each file's
 # library RT deviation (the median over its detected user anchors of |observed RT - library RT| / RT
 # tolerance). A Console with #876 chooses, in UserOnly and Hybrid with an automatic reference, the file
@@ -111,6 +129,12 @@ OUTLIER_TEST_DESCRIPTIONS = {
     ),
     OUTLIER_TEST_OFF: "No outlier test: the outlier MAD threshold is 0.",
 }
+# Added to the description where the audit shows the test (MsdialWorkbench#1064).
+BOTH_SIDES_TEST_DESCRIPTION = (
+    " An automatic anchor that passes is also held against the compounds next to it on both sides "
+    "(OffBothSides): it is not used when its shift lies outside the range between what the nearest compounds "
+    "before it and those after it show (up to three on each side), by more than the threshold in MS1 cycles."
+)
 
 
 def _outlier_settings(proof: dict, anchor_rows: list[dict[str, str]], method_values: dict[str, str]) -> list[dict]:
@@ -129,8 +153,11 @@ def _outlier_settings(proof: dict, anchor_rows: list[dict[str, str]], method_val
         window_text = f"{window:g} (Console default; method.txt has no line)"
     else:
         window_text = f"{window:g}" + (" (run-wide test only)" if not window else "")
+    description = OUTLIER_TEST_DESCRIPTIONS.get(found.get("outlier_test"), "")
+    if (found.get("outlier_status_counts") or {}).get("OffBothSides"):
+        description += BOTH_SIDES_TEST_DESCRIPTION
     return [
-        {"label": "Outlier test", "value": OUTLIER_TEST_DESCRIPTIONS.get(found.get("outlier_test"), "")},
+        {"label": "Outlier test", "value": description},
         {"label": "Outlier MAD threshold", "value": method_values.get("automatic rt correction outlier mad threshold")
          or f"{found.get('outlier_mad_threshold'):g} (Console default; method.txt has no line)"},
         {"label": "Local support RT window (min)", "value": window_text},
@@ -254,6 +281,10 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
     anchors = []
     anchors_by_file = {file_id: [] for file_id in file_ids}
     blank_files = {item["file_id"] for item in files if item["type"].strip().casefold() == "blank"}
+    own_anchor_blanks = {
+        item["file_id"] for item in files
+        if item["file_id"] in blank_files and item["model_source"] == "DetectedAnchors"
+    }
     failed_run = not any(item["model_source"] == "Reference" for item in files)
     for row in anchor_rows:
         file_id = row["File ID"].strip()
@@ -266,9 +297,13 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
             offset = None
         used = row["Used"].strip().casefold() == "true"
         status = row["Status"].strip()
+        source = str(row.get("Anchor source") or "").strip() or "Automatic"
+        judged_as_in_a_sample = file_id not in blank_files or (
+            file_id in own_anchor_blanks and not (source == "Automatic" and status in UNMATCHED_ANCHOR_STATUSES)
+        )
         if used:
             category = "used"
-        elif file_id in blank_files or status in BLANK_ANCHOR_STATUSES:
+        elif not judged_as_in_a_sample or status in BLANK_ANCHOR_STATUSES:
             category = "blank"
         elif status in UNMATCHED_ANCHOR_STATUSES:
             category = "unmatched"
@@ -304,7 +339,7 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
             # kept regardless), the matched peak's height and m/z, and how a user anchor's peak was
             # chosen. A user anchor has no quality score, and no reference RT when it was not found in
             # the reference file. An audit before #845 has no source column: every anchor is automatic.
-            "source": str(row.get("Anchor source") or "").strip() or "Automatic",
+            "source": source,
             "anchor_name": str(row.get("Anchor name") or "").strip(),
             "library_rt": _number(row, "Library RT (min)"),
             "outlier_flagged": str(row.get("Outlier flagged") or "").strip().casefold() == "true",
@@ -338,8 +373,13 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
     if rejected:
         warnings.append("Rejected anchors require review: " + ", ".join(f"{key} ({value})" for key, value in sorted(rejected.items())))
     if by_category["unmatched"]:
+        in_own_anchor_blanks = any(
+            item["category"] == "unmatched" and item["file_id"] in own_anchor_blanks for item in anchors
+        )
         notes.append(
-            f"{sum(by_category['unmatched'].values())} anchor record(s) in non-Blank files matched no single peak within the tolerances: "
+            f"{sum(by_category['unmatched'].values())} anchor record(s) in non-Blank files "
+            + ("and in Blanks corrected with their own anchors " if in_own_anchor_blanks else "")
+            + "matched no single peak within the tolerances: "
             + ", ".join(f"{key} ({value})" for key, value in sorted(by_category["unmatched"].items()))
             + ". They never reached a model; they have no sample RT and remain in the table as N/A."
         )
@@ -361,8 +401,24 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
         notes.append(
             f"{sum(by_category['blank'].values())} anchor record(s) are in Blank files, not used by design: "
             + ", ".join(f"{key} ({value})" for key, value in sorted(by_category["blank"].items()))
-            + ". A Blank's model comes from neighbouring injections, or it keeps its original RT; its own anchors never fit it."
+            + (
+                ". A Blank's model comes from neighbouring injections, or it keeps its original RT; its own anchors never fit it."
+                if not own_anchor_blanks and not by_category["blank"]["BlankAnchorTooLow"] else
+                ". A Blank not corrected with its own anchors takes its model from neighbouring injections, or keeps "
+                "its original RT." if blank_files - own_anchor_blanks else "."
+            )
+            + "".join(
+                f" {status}: {meaning}" for status, meaning in BLANK_STATUS_MEANINGS.items() if by_category["blank"][status]
+            )
         )
+    if own_anchor_blanks:
+        notes.append(
+            f"{len(own_anchor_blanks)} Blank file(s) were corrected with their own user anchors, the ones the anchor "
+            "library names, as a sample is. An automatic anchor is not used in such a Blank."
+        )
+    report_file = REPORT if report_current(root) else ""
+    if report_file:
+        notes.append(f"MS-DIAL also wrote this audit as a page to read, {report_file}, in the output directory.")
     exclusions = _exclusions(root / EXCLUSIONS) if exclusions_current(root, summary_rows) else []
     anchor_review = _anchor_review(files, anchors, summary_rows, exclusions, reference)
     reference_check = approved_reference_check(reference, anchor_review, run_anchor_approval(root))
@@ -465,6 +521,7 @@ def read_automatic_rt_review(directory: str | Path) -> dict:
         "anchor_review": anchor_review,
         "reference_check": reference_check,
         "exclusions": exclusions,
+        "report_file": report_file,
         "exclusions_file": str(root / EXCLUSIONS) if (root / EXCLUSIONS).is_file() else "",
         "warnings": warnings,
         "notes": notes,

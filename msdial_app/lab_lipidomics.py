@@ -2554,8 +2554,8 @@ def analysis_root_problems(
 def lab_method_answers() -> dict[str, Any]:
     """The guided answers every laboratory lipidomics run states (S1-S7), with why.
 
-    Written out in full rather than left to Interactive's defaults: those differ (6 anchors, no
-    local window), and a value the record does not carry cannot be checked against the run.
+    Written out in full rather than left to Interactive's defaults: those can differ (no local
+    window) or change, and a value the record does not carry cannot be checked against the run.
     """
     answers = {
         "parameter_strategy": "auto_peak_range",

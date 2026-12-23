@@ -39,7 +39,9 @@ from .agent_workflow import (
     estimate_peak_height,
     current_peak_tuning_profile,
     estimate_peak_height_range,
+    name_automatic_rt_maximum_anchors,
     select_peak_tuning_representative,
+    workset_with_maximum_anchors,
 )
 from .console_management import (
     build_local_console,
@@ -1402,7 +1404,16 @@ def _read_guided_answers(run_directory: str) -> dict:
             "Pass answers explicitly."
         )
     payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    return dict(payload.get("answers") or {})
+    answers = dict(payload.get("answers") or {})
+    named = name_automatic_rt_maximum_anchors(answers, saved=True)
+    if named is not answers:
+        # The answers of an earlier version name no number; the run's own settings have the one it ran with.
+        try:
+            ran = json.loads((path.parent / "workflow-settings.json").read_text(encoding="utf-8-sig"))
+            named.update({key: ran[key] for key in named.keys() - answers.keys() if key in ran})
+        except (OSError, ValueError):
+            pass
+    return named
 
 
 def _register_download(path: str | Path) -> str:
@@ -1559,7 +1570,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(response)
             return
         if parsed.path == "/api/agent/worksets":
-            self._json({"worksets": list_worksets()})
+            self._json({"worksets": [workset_with_maximum_anchors(item) for item in list_worksets()]})
             return
         if parsed.path == "/api/agent/console":
             self._json(discover_console_paths())
@@ -2069,6 +2080,11 @@ class Handler(BaseHTTPRequestHandler):
                 source_run = str(body.get("run_directory", "")).strip()
                 if source_run and not answers:
                     answers = _read_guided_answers(source_run)
+                # Saved with its number, which the start value of the version that reads it cannot change.
+                answers = name_automatic_rt_maximum_anchors(
+                    {**answers, "workflow_overrides": body.get("workflow_overrides") or answers.get("workflow_overrides")},
+                    saved=False,
+                )
                 saved = save_workset(
                     body.get("name", ""),
                     answers,

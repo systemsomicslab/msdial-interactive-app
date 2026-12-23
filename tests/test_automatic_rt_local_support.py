@@ -277,6 +277,22 @@ class TheEvidenceReadsBothAudits(unittest.TestCase):
         window = next(item for item in review["outlier_settings"] if "window" in item["label"])
         self.assertIn("predates", window["value"])
 
+    def test_an_anchor_off_both_sides_is_rejected_by_the_outlier_test(self) -> None:
+        # MsdialWorkbench#1064.
+        row = "1\tSample-1\t5\t500\t9\t9.2\t-0.2\t0.6\t1\tFalse\tOffBothSides\tBothSides\t4\t-0.03\t0.0213\t0.0213\n"
+        for anchors, count in ((ANCHORS_826, 0), (ANCHORS_826 + row, 1)):
+            with self.subTest(count=count):
+                _write_run(self.root, SUMMARY_826, anchors)
+                proof = automatic_rt_correction_proof(self.root)
+                self.assertTrue(proof["performed"], proof)
+                self.assertEqual(OUTLIER_TEST_LOCAL, proof["outlier_test"])
+                self.assertEqual(count, proof["outlier_status_counts"].get("OffBothSides", 0))
+                review = read_automatic_rt_review(self.root)
+                self.assertEqual(count, review["rejected_status_counts"].get("OffBothSides", 0))
+                self.assertEqual(count, review["outlier_status_counts"].get("OffBothSides", 0))
+                test = next(item["value"] for item in review["outlier_settings"] if item["label"] == "Outlier test")
+                self.assertEqual(bool(count), "next to it on both sides (OffBothSides)" in test)
+
     def test_an_826_audit_counts_local_outliers_as_rejections_and_reads_its_columns(self) -> None:
         _write_run(self.root, SUMMARY_826, ANCHORS_826)
         proof = automatic_rt_correction_proof(self.root)
@@ -414,7 +430,11 @@ class TheMethodsTextFollowsTheAudit(unittest.TestCase):
         self.assertIn("Local outlier test RT window", result["guided"])
 
     def test_a_zero_window_says_the_file_wide_test_with_the_floor(self) -> None:
+        both = "outside the range between the median offset of the up to three nearest compounds before it"
+        row = "1\tSample-1\t5\t500\t9\t9.2\t-0.2\t0.6\t1\tFalse\tOffBothSides\tBothSides\t4\t-0.03\t0.0213\t0.0213\n"
+        self.assertIn(both, self._report(SUMMARY_826, ANCHORS_826 + row)["methods_text"])
         text = self._report(SUMMARY_826, ANCHORS_826, (f"{WINDOW_LINE}: 0",))["methods_text"]
+        self.assertNotIn(both, text)
         self.assertIn("from the median offset of the file's anchors by more than 3.5 times", text)
         self.assertIn("MS1 cycle time", text)
         self.assertNotIn("within 0 min", text)
@@ -533,7 +553,8 @@ class ACampaignProfileTurnsItOn(unittest.TestCase):
         }
         workflow = self._plan(profile)["workflow"]
         self.assertFalse(workflow["execute_automatic_rt_correction"])
-        self.assertEqual(6, workflow["automatic_rt_correction_maximum_anchors"])
+        # What a new analysis starts with, unused while the correction is off.
+        self.assertEqual(12, workflow["automatic_rt_correction_maximum_anchors"])
         self.assertNotIn(WINDOW_KEY, workflow)
         method = Path(prepare_run(copy.deepcopy(workflow))["method_file"]).read_text(encoding="utf-8")
         self.assertNotIn("automatic rt correction", method.casefold())

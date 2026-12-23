@@ -31,12 +31,17 @@ viewer and the publication report both take that verdict. The records prove it
 only when `method.keys.json` carries the hash of the `method.txt` beside it, the
 Console applied the automatic RT correction key and discarded none of its
 settings (as an unusable or a blank value), neither audit TSV is older than
-`method.keys.json`, and a file other than the reference was corrected from its
-own detected anchors. The viewer calls the evidence verified exactly when the
-report would describe the correction; otherwise it shows the reason code the
-report records in Supplementary Table S1. EIC review requires verified
+`method.keys.json`, and a non-Blank file other than the reference was corrected
+from its own detected anchors. The viewer calls the evidence verified exactly
+when the report would describe the correction; otherwise it shows the reason
+code the report records in Supplementary Table S1. EIC review requires verified
 evidence, and also matching `analysis_files.csv`, `run-manifest.json`, the
 original raw data, and an available Console executable.
+
+A Console with MsdialWorkbench#1054 also writes the audit as a page to read,
+`automatic_alignment_rt_correction_report.html`, in the same directory. The
+viewer names it when it is this run's own; open it from the output directory in
+a browser.
 
 ## Scientific Interpretation
 
@@ -76,9 +81,12 @@ original raw data, and an available Console executable.
 - Several ions at exactly the same RT do not provide several independent RT
   control points. Duplicate positions can appear as `NonMonotonic` rejections.
 - Unused anchor records fall into five groups, reported apart.
-  - Rejections by a test: `MadOutlier`, `LocalOutlier`, `NonMonotonic`,
-    `InsufficientAnchors`, and any status the viewer does not know. They are
-    counted, warned about, and highlighted in the tables and plots.
+  - Rejections by a test: `MadOutlier`, `LocalOutlier`, `OffBothSides`,
+    `NonMonotonic`, `InsufficientAnchors`, and any status the viewer does not
+    know. They are counted, warned about, and highlighted in the tables and
+    plots. `OffBothSides` (MsdialWorkbench#1064): the shift of an automatic
+    anchor fits neither the compounds just before it nor those just after it,
+    nor anything between the two, so its peak is probably not the anchor's.
   - Records that matched no single peak and never reached a model: `Missing`,
     `Ambiguous` and `MissingInReference` (a user anchor the reference file did
     not show) in a non-Blank file. They are listed in a note, not a warning.
@@ -90,7 +98,18 @@ original raw data, and an available Console executable.
     file `Uncorrected`): found, never judged. A note.
   - Every record in a Blank file (`BlankInterpolateByOrder`,
     `BlankNotCorrected`, or a `Missing` or `Ambiguous` one there) is unused by
-    design: a Blank's own anchors never fit its model. A note, drawn in grey.
+    design, when the Blank takes its model from its neighbours or keeps its
+    original RT. A note, drawn in grey.
+- A Blank can also be corrected with its own anchors (MsdialWorkbench#1051):
+  in UserOnly and Hybrid, when at least two of the anchors a person named are
+  found in it. Its model source is then `DetectedAnchors`, and its named
+  anchors are read as a sample's, so one that a test rejected is a rejection.
+  Two statuses stay unused by design there:
+  - `BlankAnchorTooLow`: the anchor's peak in the Blank is lower than a tenth of
+    its usual (median) height in the other files, so it can be noise or
+    carry-over. It also occurs in a Blank that ends up with its neighbours' map.
+  - `BlankAutomaticNotUsed`: an automatic anchor. A Blank is corrected only with
+    anchors a person named.
 - `Missing` or `Ambiguous` candidates have no original RT. They remain in
   the table as `N/A`, without preventing other candidates or files from being
   plotted. No missing RT is imputed, and apex-based EIC review is restricted to
@@ -114,7 +133,11 @@ A Console with #845 (5.5.261105 or later) takes the automatic correction's
 anchors in one of three modes, set under **Anchors** in the automatic RT
 correction panel:
 
-- **Automatic** chooses them from the detected peaks, as before.
+- **Automatic** chooses them from the detected peaks, as before: at most 12 in a
+  new analysis (**Maximum anchors**), as in a new MS-DIAL project. A parameter
+  template, a workset or an earlier run's answers that name a number keep it;
+  one that switches the correction on without a number means 6, which is what
+  the Console runs then.
 - **UserOnly** uses only the True rows of an anchor library. Each is found on
   every file's MS1 extracted ion chromatogram within its own m/z and RT window,
   one peak taken by the anchor peak selection mode.
@@ -255,8 +278,8 @@ approval's `accepted_flagged_anchors` and warnings. They are reasons to look,
 not refusals:
 
 - `rejected_in_every_other_file`: an automatic anchor the outlier test
-  (`MadOutlier`, `LocalOutlier`, and the like) rejected in every other non-Blank
-  file it was matched in.
+  (`MadOutlier`, `LocalOutlier`, `OffBothSides`, and the like) rejected in every
+  other non-Blank file it was matched in.
 - `used_only_in_reference`: an automatic anchor that only the reference file
   used. Approved, it is a named anchor matched again in every file, and the file
   with the most named anchors detected becomes the reference.

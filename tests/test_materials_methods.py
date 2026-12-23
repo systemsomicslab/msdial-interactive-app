@@ -655,6 +655,36 @@ class MaterialsMethodsTests(unittest.TestCase):
             (root / name).write_text(content, encoding="utf-8")
             os.utime(root / name, (later, later))
 
+    def test_automatic_rt_methods_name_the_blanks_corrected_with_their_own_anchors(self) -> None:
+        # MsdialWorkbench#1051.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_full_automatic_rt_audit(root)
+            before, evidence = self._automatic_rt_report(root)
+            self.assertEqual(0, evidence["corrected_blank_count"])
+            self.assertNotIn("the named anchors detected in them alone", before["methods_text"])
+
+            for name, change in (
+                ("summary", lambda text: text.replace("\t0\tInterpolatedBlank\t", "\t2\tDetectedAnchors\t")),
+                ("anchors", lambda text: text.replace("\tFalse\tBlankInterpolateByOrder", "\tTrue\tUsed")),
+            ):
+                path = root / f"automatic_alignment_rt_correction_{name}.tsv"
+                stamp = path.stat().st_mtime
+                path.write_text(change(path.read_text(encoding="utf-8")), encoding="utf-8")
+                os.utime(path, (stamp, stamp))
+            after, evidence = self._automatic_rt_report(root)
+            # Without the sample, only the Blank is corrected: no correction of the run.
+            path = root / "automatic_alignment_rt_correction_summary.tsv"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                "\tSample\t2\t5\t2\t2\tDetectedAnchors", "\tSample\t2\t5\t2\t0\tUncorrected"), encoding="utf-8")
+            _, blank_only = self._automatic_rt_report(root)
+
+        self.assertEqual((False, "audit_does_not_show_correction", 1),
+                         (blank_only["performed"], blank_only["reason"], blank_only["corrected_blank_count"]))
+        self.assertTrue(evidence["performed"], evidence)
+        self.assertEqual((2, 1), (evidence["corrected_file_count"], evidence["corrected_blank_count"]))
+        self.assertIn("include 1 Blank file(s), corrected from the named anchors detected in them alone", after["methods_text"])
+
     def test_automatic_rt_report_and_audit_viewer_reach_one_verdict(self) -> None:
         # The viewer used to judge the same records with its own rule and call a run verified
         # whose correction the report refused to describe: a key not applied, a discarded

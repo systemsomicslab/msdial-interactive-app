@@ -853,7 +853,8 @@ def automatic_rt_axis(run_directory: str | Path) -> dict[str, Any]:
     With the correction performed (automatic_rt_evidence.automatic_rt_correction_proof), every aligned RT of a
     corrected file is on the reference file's axis, so an internal standard's RT error is the residual left
     after the correction, not the instrument's drift; an Uncorrected file keeps its measured RT, and a Blank
-    carries a model interpolated or copied from its neighbours. {"corrected": False} otherwise.
+    carries a model interpolated or copied from its neighbours, unless it was corrected with its own user
+    anchors (MsdialWorkbench#1051, DetectedAnchors). {"corrected": False} otherwise.
     """
     from .automatic_rt_evidence import SUMMARY, _rows, automatic_rt_correction_proof
 

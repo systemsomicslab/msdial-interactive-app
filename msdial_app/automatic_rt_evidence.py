@@ -20,6 +20,8 @@ SUMMARY = "automatic_alignment_rt_correction_summary.tsv"
 ANCHORS = "automatic_alignment_rt_correction_anchors.tsv"
 # MsdialWorkbench#845: the anchor library's False rows as a Hybrid run applied them.
 EXCLUSIONS = "automatic_alignment_rt_correction_exclusions.tsv"
+# MsdialWorkbench#1054: the same audit as a page to read.
+REPORT = "automatic_alignment_rt_correction_report.html"
 METHOD_KEYS = "method.keys.json"
 METHOD = "method.txt"
 AUTOMATIC_RT_KEY = "execute automatic rt correction for alignment"
@@ -29,7 +31,11 @@ OUTLIER_MAD_THRESHOLD_KEY = "automatic rt correction outlier mad threshold"
 # file's anchors (#810, and #826 where an anchor has too few neighbours), LocalOutlier against the
 # median of the offsets of the other compounds matched in the file within the local support window
 # (#826; co-eluting reference candidates count as one compound, the anchor's own left out).
-OUTLIER_STATUSES = ("LocalOutlier", "MadOutlier")
+# OffBothSides (MsdialWorkbench#1064) is an automatic anchor that passed those two and whose shift lies
+# outside what the nearest compounds before it and those after it (up to three each) show. The audit names that
+# test only where it rejected an anchor ("Outlier test" BothSides), so a run without one does not show
+# whether its Console had it.
+OUTLIER_STATUSES = ("LocalOutlier", "MadOutlier", "OffBothSides")
 # Columns MsdialWorkbench#826 appended after the ones #810 wrote. Every reader here addresses columns
 # by name, so a pre-#826 audit, which has none of them, reads as it always did.
 LOCAL_SUPPORT_ANCHOR_COLUMNS = (
@@ -78,7 +84,7 @@ PROOF_REASON_PHRASES = {
     ),
     "retained_evidence_empty": "an audit TSV has no rows",
     "audit_does_not_show_correction": (
-        "no file other than the reference was corrected from its own detected anchors"
+        "no non-Blank file other than the reference was corrected from its own detected anchors"
     ),
     "preview_only": (
         "the audit is a preview's (Run = Preview): the Console chose the anchors and stopped before "
@@ -216,6 +222,20 @@ def _rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE))
 
 
+def report_current(root: str | Path) -> bool:
+    """Whether the audit's page (REPORT) beside an audit is this run's own, not one an earlier run left.
+
+    The Console writes it after the two tables, and one before MsdialWorkbench#1054 never removes it.
+    """
+    root = Path(root)
+    try:
+        written = (root / REPORT).stat().st_mtime
+        return all(written >= path.stat().st_mtime for path in (root / SUMMARY, root / ANCHORS, root / METHOD_KEYS)
+                   if path.is_file())
+    except OSError:
+        return False
+
+
 def exclusions_current(root: str | Path, summary_rows: Iterable[dict[str, str]] | None = None) -> bool:
     """Whether the exclusions file beside an audit is this run's own (MsdialWorkbench#845).
 
@@ -250,6 +270,8 @@ def unproven() -> dict[str, Any]:
         "files_audited": 0,
         "selected_anchor_count": 0,
         "corrected_file_count": 0,
+        # MsdialWorkbench#1051: the Blanks among them, each corrected with its own user anchors.
+        "corrected_blank_count": 0,
         "model_sources": {},
         "reason": "retained_evidence_missing",
         "outlier_test": "",
@@ -289,9 +311,10 @@ def automatic_rt_correction_proof(
     The three must also belong to this run. The method-key record carries the hash of the
     method file the Console read, so a record left from an earlier preparation of the same
     directory does not match the method.txt there now; and an audit TSV older than that record
-    was written by an earlier run. Only a file other than the reference, corrected from its own
-    detected anchors, shows a correction: the reference's anchors are always marked used, and a
-    run in which every other file kept its original RT would otherwise have read as performed.
+    was written by an earlier run. Only a non-Blank file other than the reference, corrected from its
+    own detected anchors, shows a correction: the reference's anchors are always marked used, and a
+    run in which every other file, or every one but a Blank (MsdialWorkbench#1051), kept its original RT
+    would otherwise have read as performed.
 
     A preview's audit (MsdialWorkbench#845, Run = Preview in the summary) is judged by the same
     rules and is then never performed, with reason preview_only: the preview stopped before
@@ -371,6 +394,11 @@ def automatic_rt_correction_proof(
         if row.get("Model source") == "DetectedAnchors"
         and str(row.get("File ID") or "").strip() != reference_id
     }
+    corrected_blank_ids = corrected_ids & {
+        str(row.get("File ID") or "").strip()
+        for row in summary_rows
+        if str(row.get("File type") or "").strip().casefold() == "blank"
+    }
     selected_anchors = {
         (
             str(row.get("Anchor source") or "").strip() or "Automatic",
@@ -389,7 +417,7 @@ def automatic_rt_correction_proof(
     run_kinds = {str(row.get("Run") or "").strip() for row in summary_rows} - {""}
     is_preview = "Preview" in run_kinds
     performed = (
-        not is_preview and reference is not None and bool(corrected_ids) and bool(selected_anchor_ids)
+        not is_preview and reference is not None and corrected_ids > corrected_blank_ids and bool(selected_anchor_ids)
     )
     first = summary_rows[0]
     try:
@@ -412,6 +440,7 @@ def automatic_rt_correction_proof(
             "files_audited": len(summary_rows),
             "selected_anchor_count": len(selected_anchor_ids),
             "corrected_file_count": len(corrected_ids),
+            "corrected_blank_count": len(corrected_blank_ids),
             "model_sources": model_sources,
             "run_kind": "Preview" if is_preview else (next(iter(run_kinds)) if run_kinds else ""),
             "anchor_mode": str(first.get("Anchor mode") or "").strip() or "Automatic",
