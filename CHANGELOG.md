@@ -4,6 +4,15 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.84] - Unreleased
+
+### Fixed
+- Deleting a unit's raw data no longer stalls when the accession's download store holds one object of very many
+  URLs. The empty files of vendor raw folders are such an object, and its collection takes two locks for each URL.
+  Every lock had its own heartbeat thread, and with a thousand of them taking one more lock took 20 s. One thread
+  now keeps all locks of the process fresh. The lock files, their heartbeat interval and the rules for a stale lock
+  are as before.
+
 ## [0.5.83] - Unreleased
 
 Follows MsdialWorkbench#1051, #1054 and #1064 in the automatic RT correction.
