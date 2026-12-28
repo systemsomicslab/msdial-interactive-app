@@ -14,10 +14,13 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
   reconciliation, the replay projection and the person's decision, and in each part of a split unit. A unit leased
   by an earlier version is read the same way.
 - The converted file's own name and place are never enough for a person's decision. The whole unit is still held,
-  with a reason, where no completed conversion is recorded (`person_acquisition_conversion_not_recorded`), where two
-  sources are recorded for the file, where two files could be the approved member, or where the member path is kept
-  from two archives (`person_acquisition_conversion_ambiguous`), and where the source is another member than the
-  approved one or the lineage row names another (`person_acquisition_input_member_mismatch`).
+  with a reason, where the conversion is not recorded as completed (`person_acquisition_conversion_not_recorded`),
+  where two sources are recorded for the file, where two files could be the approved member, or where the member path
+  is kept from two archives (`person_acquisition_conversion_ambiguous`), and where the source is another member than
+  the approved one, lies outside the data root, is not the file whose mzML is written at that place, or the lineage
+  row names another member (`person_acquisition_input_member_mismatch`).
+- The cross-unit check reads the role of a converted input from the member it was read from, not from the converted
+  file's name. A converted QC of a neutral name was compared as a sample, and a sample named like a QC was left out.
 
 ## [0.5.84] - Unreleased
 

@@ -49,6 +49,7 @@ import csv
 import hashlib
 import io
 import json
+import posixpath
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
@@ -1499,6 +1500,22 @@ def _conversion_source(row: Mapping[str, Any]) -> str:
     return str(conversion.get("source_path") or "").strip()
 
 
+def _input_member(path: str, source: str, data_root: str, members: Iterable[str],
+                  placements: Iterable[Mapping[str, Any]] = ()) -> str:
+    """The kept member an input is. A converted input is the member it was read from (``source``), whatever member its
+    own name resembles; its own path is asked only where that names none."""
+    return (member_for(source, data_root, members, placements) if source else "") or member_for(
+        path, data_root, members, placements
+    )
+
+
+def _below(path_text: Any, directory: str) -> str:
+    """The path below ``directory``, both normalised ('..' followed), or '' where it does not lie below it."""
+    path, root = (posixpath.normpath(str(text).replace("\\", "/")) if str(text or "").strip() else ""
+                  for text in (path_text, directory))
+    return path[len(root) + 1:] if root and path.casefold().startswith(root.casefold() + "/") else ""
+
+
 # Why a converted input is no approved member (converted_input_member).
 CONVERSION_NOT_RECORDED = "person_acquisition_conversion_not_recorded"
 CONVERSION_AMBIGUOUS = "person_acquisition_conversion_ambiguous"
@@ -1508,9 +1525,11 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
     """(the kept member a converted input was read from, ''), or ('', why it cannot be named; '' for no kept member).
 
     Only the recorded conversion names it: the source its lineage row and its conversion record state, which must be
-    one file under the data root. The converted file's own name and place say nothing. The source is a member as
-    member_for reads it; where it lies below a leading folder the member path does not name, no other recorded
-    original may be that member too. A member path kept from two archives names no single file.
+    one file under the data root, from a conversion recorded as completed. The converted file's own name and place
+    never name it, but the file has to lie where the lease writes that source's mzML
+    (repository_reanalysis._converted_destination). The source is a member as member_for reads it; where it lies below
+    a leading folder the member path does not name, no other recorded original may be that member too. A member path
+    kept from two archives names no single file.
     """
     block = curated_block(manifest) or {}
     data_root = str(manifest.get("input_directory") or "")
@@ -1518,18 +1537,20 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
     own = sources.get(_file_key(path)) or {}
     if len(own) != 1:
         return "", CONVERSION_AMBIGUOUS if own else CONVERSION_NOT_RECORDED
+    if not _conversion_completed(manifest, path):
+        return "", CONVERSION_NOT_RECORDED
     from .archive_placement import metadata_entries, relocate
     placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
     admitted = _admitted_by_member(block)
 
     def member_of(original: str) -> str:
-        if not data_root or _relative(original, data_root) == _relative(original, ""):
-            return ""  # not under the data root
-        return member_for(original, data_root, admitted, placements)
+        below = _below(original, data_root)
+        return member_for(below, "", admitted, placements) if below else ""
 
     key, source = next(iter(own.items()))
     member = member_of(source)
-    if not member:
+    written = str(PurePosixPath(_below(source, data_root) or "-").with_suffix(".mzML"))
+    if not member or _member_key(_below(path, _raw_directory(manifest) + "/converted")) != _member_key(written):
         return "", ""
     archives = {
         str(row.get("archive") or "").strip().casefold()
@@ -1538,7 +1559,7 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
     }
     if len(archives) > 1:
         return "", CONVERSION_AMBIGUOUS
-    if _member_key(relocate(_relative(source, data_root), placements, reverse=True)) != member:
+    if _member_key(relocate(_below(source, data_root), placements, reverse=True)) != member:
         lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
         originals = {name: text for found in sources.values() for name, text in found.items()}
         for row in [*(lineage.get("rows") or []), *(lineage.get("excluded") or [])]:
@@ -1640,11 +1661,7 @@ def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) ->
     for row in [*(table.get("rows") or []), *(table.get("excluded") or [])]:
         if not isinstance(row, dict):
             continue
-        # A converted input is the member it was read from, whatever member its own name resembles.
-        source = _conversion_source(row)
-        member = member_for(source, str(data_root), by_member, placements) if source else ""
-        if not member:
-            member = member_for(str(row.get("path") or ""), str(data_root), by_member, placements)
+        member = _input_member(str(row.get("path") or ""), _conversion_source(row), str(data_root), by_member, placements)
         if member:
             kept = by_member[member]
             row["selected_by"] = "curated_selection"
@@ -1724,6 +1741,25 @@ def _recorded_conversions(manifest: Mapping[str, Any]) -> dict[str, dict[str, st
     return found
 
 
+def _conversion_completed(manifest: Mapping[str, Any], path: str) -> bool:
+    """Whether the conversion that wrote ``path`` is on record as completed: every record of that file says converted.
+    A split part has its parent's lineage rows and no records of its own; there the row's validation says it."""
+    block = manifest.get("input_conversions")
+    if isinstance(block, dict):
+        statuses = [
+            record.get("status") for record in block.get("records") or []
+            if isinstance(record, dict) and isinstance(record.get("output"), dict)
+            and _file_key(record["output"].get("path")) == _file_key(path)
+        ]
+        return bool(statuses) and set(statuses) == {"converted"}
+    lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
+    return isinstance(manifest.get("split_from"), dict) and any(
+        ((row["source"]["conversion"].get("validation") or {}).get("status")) == "passed"
+        for row in lineage.get("rows") or []
+        if isinstance(row, dict) and _file_key(row.get("path")) == _file_key(path) and _conversion_source(row)
+    )
+
+
 def _conversion_sources(manifest: Mapping[str, Any]) -> dict[str, str]:
     """{converted input path (file key): its source's path}, from the lineage rows and the recorded conversions."""
     return {key: next(iter(sources.values())) for key, sources in _recorded_conversions(manifest).items()}
@@ -1789,10 +1825,7 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
     for entry in per_file:
         path = str(entry["file"])
         # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
-        source = sources.get(_file_key(path), "")
-        member = member_for(source, data_root, by_member, placements) if source else ""
-        if not member:
-            member = member_for(path, data_root, by_member, placements)
+        member = _input_member(path, sources.get(_file_key(path), ""), data_root, by_member, placements)
         relative = _portable_path(path, data_root, raw_directory)
         if not member:
             item = {"file": relative, "member_path": None, "result": "disagree", "reason": "not_in_selection",
@@ -2110,7 +2143,7 @@ def _unit_view(
         relative = _relative(path, data_root)
         from .archive_placement import metadata_entries
         placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
-        member = member_for(path, data_root, kept, placements) if kept else ""
+        member = _input_member(path, _conversion_source(row), data_root, kept, placements)
         role = str((kept.get(member) or {}).get("role") or "").strip().casefold() if member else ""
         name = PurePosixPath(relative).name
         sample_id = str(row.get("sample_id") or "")

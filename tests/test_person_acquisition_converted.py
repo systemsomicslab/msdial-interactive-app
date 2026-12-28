@@ -247,6 +247,32 @@ class OnlyTheRecordedConversionNamesTheMember(_ConvertedUnit):
             record["status"] = "failed"
         self.refused(manifest, "person_acquisition_conversion_not_recorded")
 
+    def test_a_conversion_recorded_as_failed_or_not_at_all_ties_nothing_whatever_the_lineage_row_says(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        manifest["input_conversions"]["records"][0]["status"] = "failed"
+        self.refused(manifest, "person_acquisition_conversion_not_recorded")
+        del manifest["input_conversions"]["records"][0]
+        self.refused(manifest, "person_acquisition_conversion_not_recorded")
+        del manifest["input_conversions"]
+        self.refused(manifest, "person_acquisition_conversion_not_recorded")
+        # A split part has no records of its own: its parent's lineage rows, which say that the mzML was validated.
+        manifest["split_from"] = {"manifest_path": "parent"}
+        self.assertEqual("run", decide_disposition(manifest)["disposition"])
+        manifest["input_lineage"]["rows"][0]["source"]["conversion"]["validation"]["status"] = "failed"
+        self.refused(manifest, "person_acquisition_conversion_not_recorded")
+
+    def test_a_source_that_leaves_the_data_root_by_its_path_is_refused(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        self.convert_from(manifest, 0, "../other/POS/Run_A.mzXML")
+        self.refused(manifest, "person_acquisition_input_member_mismatch")
+        self.convert_from(manifest, 0, "NEG/../POS/Run_A.mzXML")
+        self.assertEqual("run", decide_disposition(manifest)["disposition"], "the same file under another spelling")
+
+    def test_a_converted_file_that_does_not_lie_where_its_source_is_written_is_refused(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        self.convert_from(manifest, 0, "copy1/POS/Run_A.mzXML")
+        self.refused(manifest, "person_acquisition_input_member_mismatch")
+
     def test_a_file_converted_from_another_member_is_refused(self) -> None:
         for member in ("POS/Run_B.mzXML", "NEG/Run_A.mzXML", "Run_A.mzXML"):
             for tagged in (True, False):
@@ -279,13 +305,18 @@ class OnlyTheRecordedConversionNamesTheMember(_ConvertedUnit):
     def test_two_files_that_could_be_the_one_approved_member_are_ambiguous(self) -> None:
         # The archive unpacked into two folders, and the approved member path names neither.
         manifest = copy.deepcopy(self.manifest)
+        converted = Path(manifest["raw_directory"]) / "converted"
+        path = str(converted / "copy1" / "POS" / "Run_A.mzML")
         self.convert_from(manifest, 0, "copy1/" + MEMBERS[0][0])
-        self.assertEqual("run", decide_disposition(manifest)["disposition"], "one file below one leading folder is it")
+        manifest["input_lineage"]["rows"][0]["path"] = path
+        manifest["input_conversions"]["records"][0]["output"]["path"] = path
+        self.assertEqual(("pos/run_a.mzxml", ""), cs.converted_input_member(manifest, path),
+                         "one file below one leading folder is it")
         record = copy.deepcopy(manifest["input_conversions"]["records"][0])
         record["source"]["path"] = str(Path(manifest["input_directory"]) / "copy2" / MEMBERS[0][0])
-        record["output"]["path"] = str(Path(manifest["raw_directory"]) / "converted" / "copy2" / "Run_A.mzML")
+        record["output"]["path"] = str(converted / "copy2" / "POS" / "Run_A.mzML")
         manifest["input_conversions"]["records"].append(record)
-        self.refused(manifest, "person_acquisition_conversion_ambiguous")
+        self.assertEqual(("", "person_acquisition_conversion_ambiguous"), cs.converted_input_member(manifest, path))
 
     def test_one_member_path_kept_from_two_archives_is_ambiguous(self) -> None:
         manifest = copy.deepcopy(self.manifest)
@@ -325,6 +356,16 @@ class ATriageRowOfAnMzmlIsNotAConvertedFilesRow(unittest.TestCase):
         self.assertEqual(1, manifest["input_lineage"]["rows"][0]["triage_row_index"])
         block = cs.reconcile_curated_selection(manifest)
         self.assertEqual(("agree", "S1.mzXML"), (block["verdict"], block["files"][0]["member_path"]))
+
+    def test_the_cross_unit_check_reads_the_role_of_the_member_a_file_was_converted_from(self) -> None:
+        # A blank or QC of a neutral name is not compared, and a sample whose name reads as a QC is.
+        for role, name, compared in (("qc", "S1", 0), ("sample", "QC_liver_1", 1)):
+            with self.subTest(role=role):
+                manifest = json.loads(json.dumps(self.manifest()).replace("S1.", name + "."))
+                rows = cs.curated_block(manifest)["rows_kept"]
+                rows[0]["role"], rows[1]["role"] = ("sample", role) if role == "qc" else ("", role)
+                view = cs.cross_unit_attribution([manifest, manifest])["units"][0]
+                self.assertEqual(compared, view["sample_inputs"])
 
 
 if __name__ == "__main__":

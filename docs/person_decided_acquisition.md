@@ -25,10 +25,11 @@ the remaining sample set. MS2 proof is stored in the decision as `ms2_evidence`,
 into the raw-header `has_ms2` field. Mixed/polarity split children subset requests and admitted rows
 while retaining original question, triage and log hashes.
 An input converted from mzXML has a key beside the data root (`../converted/...`), and its member is the mzXML. Only
-the recorded conversion ties the two (from 0.5.85): one completed source, under the data root, that is the approved
-member. No recorded conversion (`person_acquisition_conversion_not_recorded`), two possible files
-(`person_acquisition_conversion_ambiguous`) or another member (`person_acquisition_input_member_mismatch`) holds the
-unit; a similar name never does instead.
+the recorded conversion ties the two (from 0.5.85): one source, under the data root, that is the approved member, in
+a record that says `converted`, with the mzML at the source's own relative path. No completed conversion
+(`person_acquisition_conversion_not_recorded`), two possible files (`person_acquisition_conversion_ambiguous`) or
+another member or place (`person_acquisition_input_member_mismatch`) holds the unit; a similar name never does
+instead. A split part has no conversion records of its own: its lineage rows, copied from its parent, say it.
 Keys are paths relative to `input_directory`, case-insensitive, never basenames. Original headers stay
 unchanged; the disposition and per-file record retain the acquired type in `acquisition_type`, and the
 input lineage must match the exact kept archive member. One question code scopes the answer;
