@@ -356,9 +356,7 @@ def replay_projection(manifest: Mapping[str, Any], interactive_version: str = ""
             continue
         path = str(row["path"])
         identity, basis = _input_identity(row, data_root)
-        source = row.get("source") if isinstance(row.get("source"), dict) else {}
-        conversion = source.get("conversion") if isinstance(source.get("conversion"), dict) else {}
-        origin = str(conversion.get("path") or "")
+        origin = _conversion_source(row)
         # The member the input is: the triage's, else (for an mzML converted from an mzXML member) its source's, else
         # its path made portable (_portable_path). Never absolute (review of 0.5.69: a converted input under
         # raw/converted kept its absolute path).
@@ -1494,6 +1492,63 @@ def member_for(path_text: str, data_root: str, members: Iterable[str], placement
     return best
 
 
+def _conversion_source(row: Mapping[str, Any]) -> str:
+    """The file a converted input's lineage row says it was read from (source.conversion.source_path), or ''."""
+    source = row.get("source") if isinstance(row.get("source"), dict) else {}
+    conversion = source.get("conversion") if isinstance(source.get("conversion"), dict) else {}
+    return str(conversion.get("source_path") or "").strip()
+
+
+# Why a converted input is no approved member (converted_input_member).
+CONVERSION_NOT_RECORDED = "person_acquisition_conversion_not_recorded"
+CONVERSION_AMBIGUOUS = "person_acquisition_conversion_ambiguous"
+
+
+def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str, str]:
+    """(the kept member a converted input was read from, ''), or ('', why it cannot be named; '' for no kept member).
+
+    Only the recorded conversion names it: the source its lineage row and its conversion record state, which must be
+    one file under the data root. The converted file's own name and place say nothing. The source is a member as
+    member_for reads it; where it lies below a leading folder the member path does not name, no other recorded
+    original may be that member too. A member path kept from two archives names no single file.
+    """
+    block = curated_block(manifest) or {}
+    data_root = str(manifest.get("input_directory") or "")
+    sources = _recorded_conversions(manifest)
+    own = sources.get(_file_key(path)) or {}
+    if len(own) != 1:
+        return "", CONVERSION_AMBIGUOUS if own else CONVERSION_NOT_RECORDED
+    from .archive_placement import metadata_entries, relocate
+    placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
+    admitted = _admitted_by_member(block)
+
+    def member_of(original: str) -> str:
+        if not data_root or _relative(original, data_root) == _relative(original, ""):
+            return ""  # not under the data root
+        return member_for(original, data_root, admitted, placements)
+
+    key, source = next(iter(own.items()))
+    member = member_of(source)
+    if not member:
+        return "", ""
+    archives = {
+        str(row.get("archive") or "").strip().casefold()
+        for row in [*(block.get("rows_kept") or []), *(block.get("added_members_admitted") or [])]
+        if isinstance(row, dict) and _member_key(row.get("member_path")) == member
+    }
+    if len(archives) > 1:
+        return "", CONVERSION_AMBIGUOUS
+    if _member_key(relocate(_relative(source, data_root), placements, reverse=True)) != member:
+        lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
+        originals = {name: text for found in sources.values() for name, text in found.items()}
+        for row in [*(lineage.get("rows") or []), *(lineage.get("excluded") or [])]:
+            if isinstance(row, dict) and str(row.get("path") or "").strip() and _file_key(row["path"]) not in sources:
+                originals[_file_key(row["path"])] = str(row["path"])
+        if any(name != key and member_of(text) == member for name, text in originals.items()):
+            return "", CONVERSION_AMBIGUOUS
+    return member, ""
+
+
 def curated_block(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
     project = manifest.get("project") if isinstance(manifest.get("project"), dict) else {}
     metadata = project.get("repository_metadata") if isinstance(project.get("repository_metadata"), dict) else {}
@@ -1585,11 +1640,11 @@ def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) ->
     for row in [*(table.get("rows") or []), *(table.get("excluded") or [])]:
         if not isinstance(row, dict):
             continue
-        member = member_for(str(row.get("path") or ""), str(data_root), by_member, placements)
+        # A converted input is the member it was read from, whatever member its own name resembles.
+        source = _conversion_source(row)
+        member = member_for(source, str(data_root), by_member, placements) if source else ""
         if not member:
-            conversion = (row.get("source") or {}).get("conversion") if isinstance(row.get("source"), dict) else None
-            source = str((conversion or {}).get("path") or "") if isinstance(conversion, dict) else ""
-            member = member_for(source, str(data_root), by_member, placements) if source else ""
+            member = member_for(str(row.get("path") or ""), str(data_root), by_member, placements)
         if member:
             kept = by_member[member]
             row["selected_by"] = "curated_selection"
@@ -1647,18 +1702,17 @@ def _portable_path(path_text: str, data_root: str, raw_directory: str) -> str:
     return path.strip("/")
 
 
-def _conversion_sources(manifest: Mapping[str, Any]) -> dict[str, str]:
-    """{converted input path (file key): its source's path}, from the lineage rows and the recorded conversions."""
-    found: dict[str, str] = {}
+def _recorded_conversions(manifest: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """{converted file (file key): {its source (file key): the source's path}}, every source the lineage rows and the
+    completed conversion records state, the lineage row's first. More than one is a contradiction."""
+    found: dict[str, dict[str, str]] = {}
     lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
     for row in [*(lineage.get("rows") or []), *(lineage.get("excluded") or [])]:
         if not isinstance(row, dict):
             continue
-        source = row.get("source") if isinstance(row.get("source"), dict) else {}
-        conversion = source.get("conversion") if isinstance(source.get("conversion"), dict) else {}
-        origin = str(conversion.get("path") or "")
+        origin = _conversion_source(row)
         if origin and str(row.get("path") or "").strip():
-            found[_file_key(str(row["path"]))] = origin
+            found.setdefault(_file_key(row["path"]), {}).setdefault(_file_key(origin), origin)
     block = manifest.get("input_conversions") if isinstance(manifest.get("input_conversions"), dict) else {}
     for record in block.get("records") or []:
         if not isinstance(record, dict) or record.get("status") != "converted":
@@ -1666,8 +1720,13 @@ def _conversion_sources(manifest: Mapping[str, Any]) -> dict[str, str]:
         target = str((record.get("output") or {}).get("path") or "") if isinstance(record.get("output"), dict) else ""
         origin = str((record.get("source") or {}).get("path") or "") if isinstance(record.get("source"), dict) else ""
         if target and origin:
-            found.setdefault(_file_key(target), origin)
+            found.setdefault(_file_key(target), {}).setdefault(_file_key(origin), origin)
     return found
+
+
+def _conversion_sources(manifest: Mapping[str, Any]) -> dict[str, str]:
+    """{converted input path (file key): its source's path}, from the lineage rows and the recorded conversions."""
+    return {key: next(iter(sources.values())) for key, sources in _recorded_conversions(manifest).items()}
 
 
 def _acquisition_result(triage_value: str, header_value: str) -> str:
@@ -1729,10 +1788,11 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
     seen: set[str] = set()
     for entry in per_file:
         path = str(entry["file"])
-        member = member_for(path, data_root, by_member, placements)
-        if not member and _file_key(path) in sources:
-            # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
-            member = member_for(sources[_file_key(path)], data_root, by_member, placements)
+        # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
+        source = sources.get(_file_key(path), "")
+        member = member_for(source, data_root, by_member, placements) if source else ""
+        if not member:
+            member = member_for(path, data_root, by_member, placements)
         relative = _portable_path(path, data_root, raw_directory)
         if not member:
             item = {"file": relative, "member_path": None, "result": "disagree", "reason": "not_in_selection",

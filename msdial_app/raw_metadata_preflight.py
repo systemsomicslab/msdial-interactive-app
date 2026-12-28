@@ -1875,14 +1875,24 @@ def _decide_disposition_from_headers(
         decision = person_decisions.get(key)
         if decision is None:
             return None
-        from .curated_selection import _admitted_by_member, member_for
+        from .curated_selection import _admitted_by_member, converted_input_member, member_for
 
-        member = next((str(row["triage_member_path"]) for row in lineage_rows
-                       if file_key(str(row.get("path") or "")) == file_key(path) and row.get("triage_member_path")), "")
-        if not member:
-            member = member_for(path, str(manifest.get("input_directory") or ""), _admitted_by_member(curated))
+        own_rows = [row for row in lineage_rows if file_key(str(row.get("path") or "")) == file_key(path)]
+        tagged = next((str(row["triage_member_path"]) for row in own_rows if row.get("triage_member_path")), "")
         why = ""
-        if not member or relative_key(member) != relative_key(decision["member_path"]):
+        if key.startswith("../") or any(row.get("kind") == "converted" for row in own_rows):
+            # A converted input: the lease writes one beside the data root only by converting it. The recorded
+            # conversion names its member, and the lineage row's tag may only repeat that.
+            member, why = converted_input_member(manifest, path)
+            if tagged and member and relative_key(tagged) != relative_key(member):
+                member = ""
+        else:
+            member = tagged or member_for(
+                path, str(manifest.get("input_directory") or ""), _admitted_by_member(curated)
+            )
+        if why:
+            pass
+        elif not member or relative_key(member) != relative_key(decision["member_path"]):
             why = "person_acquisition_input_member_mismatch"
         elif entry.get("outcome", OUTCOME_OK) not in READ_OUTCOMES:
             why = "person_acquisition_header_not_read"
