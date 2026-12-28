@@ -1243,6 +1243,16 @@ POLARITY_SOURCE_FILE_NAME = "file_name"
 # untargeted false still excludes, and an undeclared acquisition still skips.
 UNTARGETED_FROM_DECLARED_ACQUISITION = "untargeted_inferred_from_declared_acquisition"
 UNTARGETED_DECLARED_MODES = frozenset({"DDA", "DIA", "AIF", "SWATH"})
+# The same definition where a person decided the acquisition of a file whose header was read and gave Unknown
+# (person_acquisition): the header shows MS1 and MS2, and the person's DDA, SWATH or AIF stands for the type the
+# header does not give. Recorded under its own name, because the headers alone do not show it. Never where the
+# repository's own record names an acquisition outside UNTARGETED_REPOSITORY_MODES: a person who says that a file holds
+# DDA scans has not said that the study is untargeted. That record is the Catalog handoff's, since in a curated unit
+# the triage's mode stands in the project's (repository_acquisition_mode).
+UNTARGETED_FROM_PERSON_ACQUISITION = "untargeted_inferred_from_person_decided_acquisition"
+# The names the Catalog gives an acquisition that say nothing of a targeted method, and no name at all. Any other name
+# (PRM, MRM, SRM, SIM, 'Targeted', or one nobody has met) leaves untargeted unresolved.
+UNTARGETED_REPOSITORY_MODES = frozenset({"", "unknown", "dda", "dia", "aif", "swath", "fullscan"})
 POLARITY_FROM_FILE_NAME_WARNING = "polarity_inferred_from_file_name"
 # POLARITY-SPLIT CHILDREN (0.5.70; author's decision of 2026-11-19). A unit whose files were each acquired with polarity
 # switching is analysed twice, once per polarity: two curated selections over the same files, each carrying
@@ -1361,6 +1371,17 @@ def declaration_source(manifest: Mapping[str, Any], declared: Mapping[str, Any])
     if isinstance(settings, Mapping) and str(settings.get("acquisition_mode") or "").strip().casefold() == mode:
         return "catalog_keyword_inference"
     return "unattributed"
+
+
+def repository_acquisition_mode(manifest: Mapping[str, Any]) -> str | None:
+    """The acquisition mode the repository's own record gives the unit (the Catalog handoff's technical_settings), ''
+    where it gives none, or None where no such record is on the manifest. A curated selection replaces the project's
+    acquisition_mode with its triage's, and leaves this one as it was."""
+    project = manifest.get("project")
+    metadata = project.get("repository_metadata") if isinstance(project, Mapping) else None
+    handoff = metadata.get("catalog_handoff") if isinstance(metadata, Mapping) else None
+    settings = handoff.get("technical_settings") if isinstance(handoff, Mapping) else None
+    return str(settings.get("acquisition_mode") or "").strip() if isinstance(settings, Mapping) else None
 
 
 def split_parent_declared_mode(manifest: Mapping[str, Any]) -> str:
@@ -2200,12 +2221,32 @@ def _decide_disposition_from_headers(
         # A repository that names a targeted acquisition has said how the study was designed, even where a
         # confident header says the files were acquired otherwise; untargeted is never inferred over it.
         declared_targeted = declared_out_of_scope in OUT_OF_SCOPE_METHODS
-        inferred = not declared_targeted and all(
-            path in header_based
-            and _entry_flag(per_file.get(file_key(path), {}), "has_ms1", 1) is True
+        by_person = {path for path, _entry, _console, basis in included if basis == PERSON_BASIS}
+        repository_mode = repository_acquisition_mode(manifest)
+        if by_person and (repository_mode is None or repository_mode.casefold() not in UNTARGETED_REPOSITORY_MODES):
+            reasons.append("untargeted_unresolved")
+            detail.append(
+                "The repository does not say whether the study is untargeted, and "
+                + (f"names {repository_mode} as its acquisition" if repository_mode is not None
+                   else "no record of what it names as its acquisition is on the manifest")
+                + ", so it is not inferred from the acquisition a person decided."
+            )
+            return result("skip")
+        # Where a person's type counts, every header that was read is asked for MS1 and MS2, those of files that do not
+        # run or that run as MS1 beside the others (folded_ms1_only) too: a product-ion-only file is a sign of a
+        # targeted method.
+        inferred = not declared_targeted and all(path in header_based or path in by_person for path in runnable) and all(
+            _entry_flag(per_file.get(file_key(path), {}), "has_ms1", 1) is True
             and _entry_flag(per_file.get(file_key(path), {}), "has_ms2", 2) is True
-            for path in runnable
+            for path in ([path for path, _entry in readable] if by_person else runnable)
         )
+        if inferred and by_person:
+            warn(UNTARGETED_FROM_PERSON_ACQUISITION)
+            untargeted_inference.update(
+                basis="person_decided_acquisition", person_decided_inputs=len(by_person),
+                header_typed_inputs=len(runnable) - len(by_person),
+                repository_acquisition_mode=repository_mode, rule=UNTARGETED_FROM_PERSON_ACQUISITION,
+            )
         on_declaration = bool(included) and all(basis == "declaration" for _p, _e, _c, basis in included)
         if not inferred and not declared_targeted and on_declaration and declared_mode.upper() in UNTARGETED_DECLARED_MODES:
             # UNTARGETED_FROM_DECLARED_ACQUISITION (2026-10-29): no header could be read, and the unit runs on its

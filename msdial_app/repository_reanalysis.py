@@ -7409,6 +7409,12 @@ def _apply_disposition(
                 "being unreadable: an MS1 survey with product-ion spectra, untargeted in this campaign's scope (user "
                 "decision, 2026-10-29). An inference, not a repository declaration."
             )
+        if "untargeted_inferred_from_person_decided_acquisition" in warnings and project.untargeted is None:
+            project.untargeted = True
+            lines.append(
+                "Untargeted status was inferred from the acquisition a person decided for each input whose raw header "
+                "gives none, every input's header showing MS1 and MS2. An inference, not a repository declaration."
+            )
         lines.append(
             f"Campaign disposition: run as {project.acquisition_mode} {project.ion_mode}"
             + (

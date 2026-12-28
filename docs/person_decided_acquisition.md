@@ -30,6 +30,13 @@ a record that says `converted`, with the mzML at the source's own relative path.
 (`person_acquisition_conversion_not_recorded`), two possible files (`person_acquisition_conversion_ambiguous`) or
 another member or place (`person_acquisition_input_member_mismatch`) holds the unit; a similar name never does
 instead. A split part has no conversion records of its own: its lineage rows, copied from its parent, say it.
+Where the repository leaves untargeted unset (from 0.5.87), the person's DDA, SWATH or AIF counts as a header's type
+would, if every header that was read shows MS1 and MS2, those of files that do not run too. The disposition then records
+`untargeted_inferred_from_person_decided_acquisition`, with the numbers of person-decided and header-typed inputs and
+the repository's acquisition in `untargeted_inference`. The repository's own acquisition
+(`catalog_handoff.technical_settings`, not the triage's, which replaces it in the project) has to be unset, `Unknown`,
+`DDA`, `DIA`, `AIF`, `SWATH` or `FullScan`; any other name, such as `PRM`, `MRM`, `SRM`, `SIM` or `Targeted`, leaves
+the unit at `untargeted_unresolved`.
 Keys are paths relative to `input_directory`, case-insensitive, never basenames. Original headers stay
 unchanged; the disposition and per-file record retain the acquired type in `acquisition_type`, and the
 input lineage must match the exact kept archive member. One question code scopes the answer;

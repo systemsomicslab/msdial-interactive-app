@@ -10,7 +10,11 @@ from person_acquisition_fixture import evidence
 from test_raw_metadata_preflight import _header, _unit
 
 from msdial_app import person_acquisition as person
-from msdial_app.raw_metadata_preflight import _decide_disposition_from_headers, file_key
+from msdial_app.raw_metadata_preflight import (
+    UNTARGETED_FROM_PERSON_ACQUISITION,
+    _decide_disposition_from_headers,
+    file_key,
+)
 from msdial_app.repository_reanalysis import (
     _apply_disposition,
     _summarize_raw_metadata,
@@ -58,6 +62,7 @@ class PersonAcquisitionTests(unittest.TestCase):
         triage, digest = evidence(self.directory, self.proposals)
         self.request = person.resolve_triage_request(triage, digest, self.directory)
         self.manifest["project"]["repository_metadata"] = {
+            "catalog_handoff": {"technical_settings": {"acquisition_mode": "Unknown"}},
             "curated_selection": {
                 "standing": "accepted_decision",
                 "triage_sha256": digest,
@@ -105,6 +110,52 @@ class PersonAcquisitionTests(unittest.TestCase):
         self.assertEqual(
             self.request["by_input"], result[person.RESULT_FIELD]["by_input"]
         )
+
+    def test_untargeted_is_inferred_from_the_persons_type_where_the_repository_leaves_it_unset(self):
+        self.manifest["project"]["untargeted"] = None
+        result = self.decide()
+        self.assertEqual("run", result["disposition"], result)
+        self.assertIn(UNTARGETED_FROM_PERSON_ACQUISITION, result["warnings"])
+        self.assertNotIn("untargeted_inferred_from_headers", result["warnings"])
+        self.assertEqual(
+            {"basis": "person_decided_acquisition", "person_decided_inputs": 1, "header_typed_inputs": 1,
+             "repository_acquisition_mode": "Unknown", "rule": UNTARGETED_FROM_PERSON_ACQUISITION},
+            result["untargeted_inference"],
+        )
+        _apply_disposition(self.manifest, result, result["assignments"])
+        self.assertIs(True, self.manifest["project"]["untargeted"])
+        self.assertTrue(any("a person decided" in line for line in self.manifest["project"]["evidence"]))
+
+    def test_a_persons_type_does_not_make_a_targeted_or_ms1_unproven_unit_untargeted(self):
+        project = self.manifest["project"]
+        project["untargeted"] = False
+        self.assertEqual(["targeted_out_of_scope"], self.decide()["reasons"])
+        project.update(untargeted=None, acquisition_mode="MRM")
+        self.assertEqual(["untargeted_unresolved"], self.decide()["reasons"])
+        project["acquisition_mode"] = "DDA"
+        self.assertEqual("run", self.decide()["disposition"])
+        # Without the repository's own record nothing says that it names no targeted acquisition.
+        handoff = project["repository_metadata"].pop("catalog_handoff")
+        self.assertEqual(["untargeted_unresolved"], self.decide()["reasons"])
+        project["repository_metadata"]["catalog_handoff"] = handoff
+        for index in (0, 1):
+            entry = self.manifest["raw_metadata_preflight"]["summary"]["per_file"][index]
+            before = dict(entry)
+            entry.update(has_ms1=None, ms_levels=[2])
+            self.assertNotEqual("run", self.decide()["disposition"])
+            entry.update(before)
+        # An MS1-only file run beside them shows no MS2: the headers of all files have to show both.
+        entry = self.manifest["raw_metadata_preflight"]["summary"]["per_file"][1]
+        entry.update(has_ms2=False, ms_levels=[1], acquisition_mode="FullScan")
+        self.assertNotEqual("run", self.decide()["disposition"])
+
+    def test_a_refused_decision_infers_nothing(self):
+        self.manifest["project"]["untargeted"] = None
+        for row in self.manifest["input_lineage"]["rows"]:
+            row["triage_member_path"] = "FILES/other.mzML"
+        result = self.decide()
+        self.assertEqual(["person_acquisition_decision_refused"], result["reasons"])
+        self.assertNotIn("untargeted_inference", result)
 
     def test_header_typed_and_ms1_only_cannot_be_overridden(self):
         for mode, levels in [

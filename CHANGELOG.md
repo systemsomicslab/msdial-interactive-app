@@ -4,6 +4,19 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.87] - Unreleased
+
+### Changed
+- Untargeted is inferred from the acquisition a person decided, where the repository leaves it unset. The headers of
+  all files, those that do not run too, have to show MS1 and MS2, and each file that runs has to be typed DDA, SWATH or
+  AIF by its header or by the recorded decision. Such a unit stopped as `untargeted_unresolved`. The inference has its
+  own name, `untargeted_inferred_from_person_decided_acquisition`, and an `untargeted_inference` with the basis
+  `person_decided_acquisition`.
+- It is never inferred where the repository's own record names PRM, MRM, SRM, SIM or another acquisition the rule does
+  not know. That name is read from the Catalog handoff, because the curated selection's acquisition replaces it in the
+  project. A repository that says targeted is excluded as before. The campaign gate must know the new name before such
+  a unit can start.
+
 ## [0.5.86] - Unreleased
 
 ### Added
