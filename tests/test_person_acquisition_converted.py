@@ -26,7 +26,7 @@ from msdial_app import mcp_server, workflow
 from msdial_app import person_acquisition as person
 from msdial_app import repository_reanalysis as rr
 from msdial_app.archives import ExtractionLimits
-from msdial_app.raw_metadata_preflight import decide_disposition
+from msdial_app.raw_metadata_preflight import decide_disposition, targeted_method_words
 
 UNIT = "AN-SYN-POS"
 MEMBERS = [
@@ -57,8 +57,10 @@ class _ConvertedUnit(fixtures._Files):
             self.addCleanup(patcher.stop)
         self.extractor = _PinnedExtractor.make(self.root / "build")
 
-    def lease(self, types=("DDA", "DDA")) -> Path:
+    def lease(self, types=("DDA", "DDA"), untargeted=True, repository_mode="DDA", handoff_text=None) -> Path:
         handoff = fixtures._handoff(unit_id=UNIT, ion_mode="Positive")
+        handoff["technical_settings"].update(untargeted=untargeted, acquisition_mode=repository_mode)
+        handoff.update(handoff_text or {})
         handoff["files"][0]["checksum"] = hashlib.md5(ARCHIVE_BYTES).hexdigest()
         handoff_path = self.write("handoffs/handoff.json", handoff)
         sha = hashlib.sha256(handoff_path.read_bytes()).hexdigest()
@@ -192,6 +194,98 @@ class APersonsDecisionReachesTheConvertedFile(_ConvertedUnit):
             self.assertEqual({KEYS[index]}, set(disposition[person.RESULT_FIELD]["by_input"]))
             self.assertEqual([MEMBERS[index][0]], [row["member_path"] for row in cs.curated_block(manifest)["rows_kept"]])
             self.prepare(parts[mode])
+
+
+class UntargetedFollowsAPersonsDecisionOnlyWhereTheRepositoryLeavesItOpen(_ConvertedUnit):
+    """In a curated unit the triage's acquisition mode replaces the repository's. The repository's own is what counts."""
+
+    def decided(self, **options) -> dict:
+        self.root = self.base_root / f"unit-{len(list(self.base_root.glob('unit-*')))}"
+        self.root.mkdir()
+        manifest = self.preflight(self.lease(**options))
+        self.assertEqual("DDA", manifest["campaign_disposition"]["declared"]["acquisition_mode"], "the triage's")
+        return manifest
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base_root = self.root
+
+    def test_it_is_inferred_and_recorded_where_the_repository_says_nothing_of_a_targeted_method(self) -> None:
+        for mode in ("Unknown", "", None, "DDA", "DIA", "AIF", "SWATH", "FullScan"):
+            with self.subTest(repository_mode=mode):
+                manifest = self.decided(untargeted=None, repository_mode=mode)
+                disposition = manifest["campaign_disposition"]
+                self.assertEqual("run", disposition["disposition"], disposition)
+                self.assertIs(True, manifest["project"]["untargeted"])
+                self.assertIn("untargeted_inferred_from_person_decided_acquisition", disposition["warnings"])
+                self.assertNotIn("untargeted_inferred_from_headers", disposition["warnings"])
+                self.assertEqual(
+                    {"basis": "person_decided_acquisition", "person_decided_inputs": 2, "header_typed_inputs": 0,
+                     "repository_acquisition_mode": mode or "",
+                     "rule": "untargeted_inferred_from_person_decided_acquisition"},
+                    disposition["untargeted_inference"],
+                )
+
+    def test_it_is_never_inferred_over_a_targeted_or_unknown_name_the_repository_gives(self) -> None:
+        for mode in ("PRM", "mrm", "SRM", "SIM", "Targeted", "Pseudo-targeted MRM", "Scheduled MRM / DDA", "sMRM",
+                     "Parallel reaction monitoring", "Something else"):
+            with self.subTest(repository_mode=mode):
+                manifest = self.decided(untargeted=None, repository_mode=mode)
+                disposition = manifest["campaign_disposition"]
+                self.assertEqual(("skip", ["untargeted_unresolved"]),
+                                 (disposition["disposition"], disposition["reasons"]), disposition)
+                self.assertTrue(any(mode in line for line in disposition["detail"]), disposition["detail"])
+                self.assertNotIn("untargeted_inference", disposition)
+                self.assertIsNone(manifest["project"]["untargeted"])
+                self.assertFalse(manifest["execution_allowed"])
+
+    def test_it_is_never_inferred_where_the_studys_own_text_names_a_targeted_method(self) -> None:
+        """The Catalog gives no PRM study the mode PRM: it writes Unknown, and only the text says what the study is."""
+        for text, word in (
+            ({"title": "Targeted quantification of eicosanoids by PRM"}, "Targeted"),
+            ({"description": "Samples were analysed by parallel-reaction monitoring."}, "parallel-reaction monitoring"),
+            ({"unit_attributes": {"ms method": {"type": ["LC-MS/MS (dMRM)"]}}}, "dMRM"),
+        ):
+            with self.subTest(text=text):
+                manifest = self.decided(untargeted=None, repository_mode="Unknown", handoff_text=text)
+                disposition = manifest["campaign_disposition"]
+                self.assertEqual(("skip", ["untargeted_unresolved"]),
+                                 (disposition["disposition"], disposition["reasons"]), disposition)
+                self.assertTrue(any(word in line for line in disposition["detail"]), disposition["detail"])
+                self.assertNotIn("untargeted_inference", disposition)
+        manifest = self.decided(untargeted=None, repository_mode="Unknown",
+                                handoff_text={"title": "Untargeted profiling", "description": "NIST SRM 1950 plasma"})
+        self.assertEqual("run", manifest["campaign_disposition"]["disposition"])
+
+    def test_the_words_that_name_a_targeted_method(self) -> None:
+        def words(text):
+            return targeted_method_words({"title": text, "description": None})
+
+        for text in ("Targeted lipidomics", "a semi-targeted assay", "Pseudotargeted metabolomics", "widely targeted",
+                     "<p>targeted</p>", "PRM", "LC-MRM/MS", "sMRM", "SRM transitions", "tSIM", "SRMs",
+                     "selected ion monitoring", "Multiple\u2010Reaction\u2010Monitoring", "targeted and untargeted"):
+            with self.subTest(text=text):
+                self.assertTrue(words(text), text)
+        for text in ("", "Untargeted metabolomics", "non-targeted LC-MS", "non\u2011targeted", "nontargeted", "NIST SRM 1950",
+                     "SRM-1950 plasma", "a similar primary sample", "simultaneous", "the target tissue", "not targeted"):
+            with self.subTest(text=text):
+                self.assertEqual([], words(text), text)
+        self.assertEqual([], targeted_method_words(None))
+
+    def test_what_the_repository_does_say_stands(self) -> None:
+        disposition = self.decided(untargeted=False)["campaign_disposition"]
+        self.assertEqual(("exclude", ["targeted_out_of_scope"]), (disposition["disposition"], disposition["reasons"]))
+        disposition = self.decided(untargeted=True)["campaign_disposition"]
+        self.assertEqual("run", disposition["disposition"])
+        self.assertNotIn("untargeted_inference", disposition)
+
+    def test_each_part_of_a_split_unit_is_inferred_by_the_same_rule(self) -> None:
+        path = self.lease(types=("DDA", "SWATH"), untargeted=None, repository_mode="Unknown")
+        self.assertEqual("split", self.preflight(path)["campaign_disposition"]["disposition"])
+        for part in rr.split_unit_by_acquisition(path, confirmed=True)["parts"]:
+            disposition = self.preflight(Path(part["manifest_path"]))["campaign_disposition"]
+            self.assertEqual("run", disposition["disposition"], disposition)
+            self.assertEqual("person_decided_acquisition", disposition["untargeted_inference"]["basis"])
 
 
 class OnlyTheRecordedConversionNamesTheMember(_ConvertedUnit):
