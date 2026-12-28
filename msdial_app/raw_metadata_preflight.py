@@ -1246,8 +1246,9 @@ UNTARGETED_DECLARED_MODES = frozenset({"DDA", "DIA", "AIF", "SWATH"})
 # The same definition where a person decided the acquisition of a file whose header was read and gave Unknown
 # (person_acquisition): the header shows MS1 and MS2, and the person's DDA, SWATH or AIF stands for the type the
 # header does not give. Recorded under its own name, because the headers alone do not show it. Never where the
-# repository's own record names an acquisition outside UNTARGETED_REPOSITORY_MODES: a person who says that a file holds
-# DDA scans has not said that the study is untargeted. That record is the Catalog handoff's, since in a curated unit
+# repository's own record names an acquisition outside UNTARGETED_REPOSITORY_MODES, or the study's own text a targeted
+# method (targeted_method_words): a person who says that a file holds DDA scans has not said that the study is
+# untargeted. That record is the Catalog handoff's, since in a curated unit
 # the triage's mode stands in the project's (repository_acquisition_mode).
 UNTARGETED_FROM_PERSON_ACQUISITION = "untargeted_inferred_from_person_decided_acquisition"
 # The names the Catalog gives an acquisition that say nothing of a targeted method, and no name at all. Any other name
@@ -1382,6 +1383,35 @@ def repository_acquisition_mode(manifest: Mapping[str, Any]) -> str | None:
     handoff = metadata.get("catalog_handoff") if isinstance(metadata, Mapping) else None
     settings = handoff.get("technical_settings") if isinstance(handoff, Mapping) else None
     return str(settings.get("acquisition_mode") or "").strip() if isinstance(settings, Mapping) else None
+
+
+# The Catalog has no name for a targeted method: a PRM study's acquisition is Unknown there, and only the study's text says
+# what it is. The campaign gate (ELIG-1) holds the same words.
+TARGETED_TEXT_FIELDS = ("title", "description", "unit_attributes")
+_TARGETED_METHOD = re.compile(
+    r"(?i:(?<!non-)(?<!non )(?<!un-)(?<!not )\b(?:pseudo|semi|quasi)?targeted\b)"
+    r"|\b[a-zA-Z]{0,2}(?:PRM|MRM|SIM)s?\b"
+    r"|(?<!NIST )\bSRMs?\b(?![\s-]*\d)"
+    r"|(?i:\b(?:parallel|multiple|selected|selective|single)[\s-]+(?:reaction|ion)[\s-]+monitoring\b)"
+)
+
+
+def targeted_method_words(handoff: Mapping[str, Any] | None) -> list[str]:
+    """The words with which a study's own text (TARGETED_TEXT_FIELDS of its Catalog handoff) names a targeted method.
+
+    Untargeted and non-targeted are not such words, and neither is SRM with a number, the reference materials' name.
+    'Targeted' counts whatever it stands beside: a study of both kinds, or one of targeted drugs, needs a person."""
+    def texts(value: object) -> list[str]:
+        if isinstance(value, Mapping):
+            return [text for item in value.values() for text in texts(item)]
+        if isinstance(value, (list, tuple)):
+            return [text for item in value for text in texts(item)]
+        return [value] if isinstance(value, str) else []
+
+    fields = [handoff.get(name) for name in TARGETED_TEXT_FIELDS] if isinstance(handoff, Mapping) else []
+    found = (match.group(0) for text in texts(fields)
+             for match in _TARGETED_METHOD.finditer(re.sub("[\u2010-\u2015\u2212]", "-", text)))
+    return list(dict.fromkeys(found))
 
 
 def split_parent_declared_mode(manifest: Mapping[str, Any]) -> str:
@@ -2230,6 +2260,15 @@ def _decide_disposition_from_headers(
                 + (f"names {repository_mode} as its acquisition" if repository_mode is not None
                    else "no record of what it names as its acquisition is on the manifest")
                 + ", so it is not inferred from the acquisition a person decided."
+            )
+            return result("skip")
+        metadata = manifest["project"].get("repository_metadata") if by_person else None
+        words = targeted_method_words(metadata["catalog_handoff"]) if by_person else []
+        if words:
+            reasons.append("untargeted_unresolved")
+            detail.append(
+                "The repository does not say whether the study is untargeted, and the study's own text names a targeted "
+                f"method ({', '.join(words[:5])}), so it is not inferred from the acquisition a person decided."
             )
             return result("skip")
         # Where a person's type counts, every header that was read is asked for MS1 and MS2, those of files that do not

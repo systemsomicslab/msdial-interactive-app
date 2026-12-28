@@ -26,7 +26,7 @@ from msdial_app import mcp_server, workflow
 from msdial_app import person_acquisition as person
 from msdial_app import repository_reanalysis as rr
 from msdial_app.archives import ExtractionLimits
-from msdial_app.raw_metadata_preflight import decide_disposition
+from msdial_app.raw_metadata_preflight import decide_disposition, targeted_method_words
 
 UNIT = "AN-SYN-POS"
 MEMBERS = [
@@ -57,9 +57,10 @@ class _ConvertedUnit(fixtures._Files):
             self.addCleanup(patcher.stop)
         self.extractor = _PinnedExtractor.make(self.root / "build")
 
-    def lease(self, types=("DDA", "DDA"), untargeted=True, repository_mode="DDA") -> Path:
+    def lease(self, types=("DDA", "DDA"), untargeted=True, repository_mode="DDA", handoff_text=None) -> Path:
         handoff = fixtures._handoff(unit_id=UNIT, ion_mode="Positive")
         handoff["technical_settings"].update(untargeted=untargeted, acquisition_mode=repository_mode)
+        handoff.update(handoff_text or {})
         handoff["files"][0]["checksum"] = hashlib.md5(ARCHIVE_BYTES).hexdigest()
         handoff_path = self.write("handoffs/handoff.json", handoff)
         sha = hashlib.sha256(handoff_path.read_bytes()).hexdigest()
@@ -237,6 +238,39 @@ class UntargetedFollowsAPersonsDecisionOnlyWhereTheRepositoryLeavesItOpen(_Conve
                 self.assertNotIn("untargeted_inference", disposition)
                 self.assertIsNone(manifest["project"]["untargeted"])
                 self.assertFalse(manifest["execution_allowed"])
+
+    def test_it_is_never_inferred_where_the_studys_own_text_names_a_targeted_method(self) -> None:
+        """The Catalog gives no PRM study the mode PRM: it writes Unknown, and only the text says what the study is."""
+        for text, word in (
+            ({"title": "Targeted quantification of eicosanoids by PRM"}, "Targeted"),
+            ({"description": "Samples were analysed by parallel-reaction monitoring."}, "parallel-reaction monitoring"),
+            ({"unit_attributes": {"ms method": {"type": ["LC-MS/MS (dMRM)"]}}}, "dMRM"),
+        ):
+            with self.subTest(text=text):
+                manifest = self.decided(untargeted=None, repository_mode="Unknown", handoff_text=text)
+                disposition = manifest["campaign_disposition"]
+                self.assertEqual(("skip", ["untargeted_unresolved"]),
+                                 (disposition["disposition"], disposition["reasons"]), disposition)
+                self.assertTrue(any(word in line for line in disposition["detail"]), disposition["detail"])
+                self.assertNotIn("untargeted_inference", disposition)
+        manifest = self.decided(untargeted=None, repository_mode="Unknown",
+                                handoff_text={"title": "Untargeted profiling", "description": "NIST SRM 1950 plasma"})
+        self.assertEqual("run", manifest["campaign_disposition"]["disposition"])
+
+    def test_the_words_that_name_a_targeted_method(self) -> None:
+        def words(text):
+            return targeted_method_words({"title": text, "description": None})
+
+        for text in ("Targeted lipidomics", "a semi-targeted assay", "Pseudotargeted metabolomics", "widely targeted",
+                     "<p>targeted</p>", "PRM", "LC-MRM/MS", "sMRM", "SRM transitions", "tSIM", "SRMs",
+                     "selected ion monitoring", "Multiple\u2010Reaction\u2010Monitoring", "targeted and untargeted"):
+            with self.subTest(text=text):
+                self.assertTrue(words(text), text)
+        for text in ("", "Untargeted metabolomics", "non-targeted LC-MS", "non\u2011targeted", "nontargeted", "NIST SRM 1950",
+                     "SRM-1950 plasma", "a similar primary sample", "simultaneous", "the target tissue", "not targeted"):
+            with self.subTest(text=text):
+                self.assertEqual([], words(text), text)
+        self.assertEqual([], targeted_method_words(None))
 
     def test_what_the_repository_does_say_stands(self) -> None:
         disposition = self.decided(untargeted=False)["campaign_disposition"]

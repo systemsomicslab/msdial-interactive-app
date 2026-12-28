@@ -36,7 +36,10 @@ would, if every header that was read shows MS1 and MS2, those of files that do n
 the repository's acquisition in `untargeted_inference`. The repository's own acquisition
 (`catalog_handoff.technical_settings`, not the triage's, which replaces it in the project) has to be unset, `Unknown`,
 `DDA`, `DIA`, `AIF`, `SWATH` or `FullScan`; any other name, such as `PRM`, `MRM`, `SRM`, `SIM` or `Targeted`, leaves
-the unit at `untargeted_unresolved`.
+the unit at `untargeted_unresolved`. So does a study whose title, description or unit attributes name a targeted method:
+the word "targeted" (not "untargeted" or "non-targeted"), PRM, MRM, SRM (not the reference material SRM 1950) or SIM, or
+their full names. The word counts whatever it stands beside, so a study of targeted drugs stays unresolved too; the
+detail names the words found.
 Keys are paths relative to `input_directory`, case-insensitive, never basenames. Original headers stay
 unchanged; the disposition and per-file record retain the acquired type in `acquisition_type`, and the
 input lineage must match the exact kept archive member. One question code scopes the answer;

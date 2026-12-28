@@ -16,6 +16,9 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
   not know. That name is read from the Catalog handoff, because the curated selection's acquisition replaces it in the
   project. A repository that says targeted is excluded as before. The campaign gate must know the new name before such
   a unit can start.
+- It is not inferred either where the study's own title, description or unit attributes name a targeted method
+  ("targeted", PRM, MRM, SRM, SIM or their full names). The Catalog has no name for such an acquisition and writes
+  Unknown, so only the text says it.
 
 ## [0.5.86] - Unreleased
 
