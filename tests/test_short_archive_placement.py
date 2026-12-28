@@ -23,7 +23,7 @@ class ShortPlacementTests(_Workspace):
         super().tearDown()
 
     def lease(self, *, long=True, added=False, duplicate=False, file=False, explicit=False,
-              split=False, reverse=False, declaration="bundle.zip", namespace=False):
+              split=False, reverse=False, declaration="bundle.zip", namespace=False, curated=True):
         prefix = "/".join(["deposited_directory_" * 2] * 3) + "/" if long else ""
         member = prefix + "sample.d"
         ignored = prefix + "other.d"
@@ -56,7 +56,7 @@ class ShortPlacementTests(_Workspace):
                                   checksum=hashlib.md5(payload).hexdigest())],
             sample_metadata=[{"sample_id": "sample", "raw_file": member, "values": {}}],
             analysis_inputs=[{"path": member, "archive": "bundle.zip", "kind": "vendor_folder", "sample_id": "sample"}],
-            analysis_inputs_declared=True, repository_metadata={"curated_selection": selection},
+            analysis_inputs_declared=True, repository_metadata={"curated_selection": selection} if curated else {},
         )
         self.client = _Client({url: payload})
         if split or namespace:
@@ -103,8 +103,20 @@ class ShortPlacementTests(_Workspace):
 
     def test_two_archives_different_bytes_same_short_source_are_refused(self):
         with self.assertRaises(MaterializationCollision) as caught:
-            self.lease(duplicate=True)
+            self.lease(duplicate=True, curated=False)
         self.assertIn("same_path", str(caught.exception))
+
+    def test_a_selection_naming_the_archive_runs_that_archives_container_and_one_naming_none_is_refused(self):
+        with self.assertRaisesRegex(cs.CuratedSelectionError, "no archive"):
+            self.lease(duplicate=True, declaration="")
+        self.root = self.base / "named"
+        self.root.mkdir()
+        manifest, member, *_ = self.lease(duplicate=True)
+        self.assertEqual("prepared", manifest["status"], manifest.get("download_failure"))
+        (path,) = manifest["input_candidates"]
+        self.assertEqual(b"raw bytes", (Path(path) / "AcqData/MSScan.bin").read_bytes())
+        lineage = manifest["input_lineage"]["rows"][0]
+        self.assertEqual((member, "bundle.zip"), (lineage["triage_member_path"], lineage["triage_archive"]))
 
     def test_explicit_nonvendor_directory_never_omits_kept_mzml(self):
         with self.assertRaises(ArchiveError) as caught:

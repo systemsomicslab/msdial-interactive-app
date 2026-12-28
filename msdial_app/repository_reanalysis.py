@@ -33,7 +33,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Mapping
 from . import archives, encoding_preference, encoding_rule, wiff_fallback
 from .archives import ArchiveError, ExtractionLimits
-from .archive_placement import SCHEMA as PLACEMENT_SCHEMA, mapped_member, metadata_entries, plan_short_containers, relocate
+from .archive_placement import (
+    SAME_NAME_IN_SEVERAL_ARCHIVES,
+    SCHEMA as PLACEMENT_SCHEMA,
+    mapped_member,
+    metadata_entries,
+    plan_short_containers,
+    relocate,
+)
+from .curated_selection import CURATED_SELECTION_MEMBER_UNRESOLVED, CuratedSelectionError
 from .diagnostic_paths import (
     INTERMEDIATES_DIRECTORY,
     extended_path,
@@ -77,7 +85,10 @@ from .raw_metadata_preflight import (
     UNATTRIBUTED_MEMBERS_WARNING,
 )
 from .reader_created import container_members, reader_created_files, reader_created_names
-from .person_acquisition import CAPABILITY as PERSON_DECIDED_ACQUISITION_CAPABILITY
+from .person_acquisition import (
+    CAPABILITY as PERSON_DECIDED_ACQUISITION_CAPABILITY,
+    REQUEST_FIELD as PERSON_ACQUISITION_FIELD,
+)
 from .campaign_separation import CAPABILITY as PERSON_DECIDED_SEPARATION_CAPABILITY
 from .person_reassignment import CAPABILITY as PERSON_MEMBER_REASSIGNMENT_CAPABILITY
 
@@ -2088,6 +2099,8 @@ def create_download_lease(
         extracted: list[str] = []
         extracted_from: dict[str, dict[str, Any]] = {}
         extracted_members: dict[str, dict[str, Any]] = {}
+        if store_lease is not None:
+            placements.update(store_lease.own_folders(downloads, placements))
         for item in downloads:
             if not item.get("archive"):
                 continue
@@ -3025,6 +3038,10 @@ def _record_download_failure(
     if isinstance(error, MaterializationCollision):
         # The download store's: the paths two of its objects, or an object and a file already there, wanted.
         record["download_failure"]["materialization_collisions"] = error.collisions[:20]
+    if isinstance(error, CuratedSelectionError):
+        # Refused at the lease (_StoreLease.own_folders): final for the triage as it is, as a refusal before download.
+        record["download_failure"]["reason_code"] = error.code
+        record["download_failure"]["retryable"] = False
     if isinstance(error, DeclaredInputsUnsupportedError):
         # No other download of the same objects holds anything else: an exclusion, never a retry.
         record["download_failure"]["retryable"] = False
@@ -3354,6 +3371,7 @@ class _StoreLease:
         self.tree_records: list[tuple[int, dict[str, Any]]] = []
         self.placed: dict[str, dict[str, Any]] = {}
         self.raw_storage: dict[str, Any] = {}
+        self.extracted: dict[str, dict[str, Any]] = {}  # what own_folders asked for before the extract loop did
         self.record = _download_cache_record(store, project, use, self.objects)
         # The record a stage write persists while the lease runs (_LeaseStages.persist).
         lease_record["download_cache"] = self.record
@@ -3446,18 +3464,8 @@ class _StoreLease:
             self.placements.append({"url": url, "source": "object", "target": link_target})
         return result
 
-    def extract(
-        self,
-        download: dict[str, Any],
-        placement: str,
-        number: int,
-        earlier: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
-        """One archive's extraction, made once in the store, as this unit's record and members.
-
-        The same (record, members) _extract_into_data_root returns, with the members where materialise will
-        link them: under the data root at ``placement``.
-        """
+    def _tree(self, download: dict[str, Any]) -> dict[str, Any]:
+        """The store's entry of one archive, with its extraction tree."""
         sha256 = str(download.get("sha256") or "")
         object_id = str(download["cache_object_id"])
 
@@ -3480,14 +3488,117 @@ class _StoreLease:
             os.replace(extended_path(short, always=True), extended_path(staging, always=True))
             return record
 
-        name = Path(str(download.get("cache_object_path") or download.get("path") or "")).name
-        entry = self._wait(
+        name = _archive_file_name(download)
+        return self._wait(
             lambda timeout, on_wait: self.store.ensure_extracted(
                 object_id, extract, unit_id=self.unit_id, job_id=self.job_id, lock_timeout=timeout, on_wait=on_wait
             ),
             lambda: self.heartbeat(name),
             name,
         )
+
+    def own_folders(self, downloads: list[dict[str, Any]], placements: Mapping[str, str]) -> dict[str, str]:
+        """{an archive's download key: the folder it unpacks to} where a curated unit's archives share a file name.
+
+        Two archives of one unit may hold one path with different bytes in each (cells.zip and medium.zip, each with
+        its own S1.mzML). A curated selection says which archive each kept member is from, so every archive then
+        unpacks to a<its number>/, and the unit's archive_placements says so: declared_analysis_inputs and the
+        selection's own matching look for each member in the folder of the archive it names, and nowhere else.
+        Without a selection, or where no path differs, {}: an identical file is placed once and a different one is
+        refused, as before. Refused here: a kept item that names no one archive of the unit, one content kept twice,
+        and a person's acquisition decision, which names its input by path alone.
+        """
+        selection = self.project.repository_metadata.get("curated_selection")
+        numbered = list(enumerate((item for item in downloads if item.get("archive")), start=1))
+        if not isinstance(selection, dict) or len(numbered) < 2:
+            return {}
+        differ = ""
+        first: dict[str, tuple[Path, dict[str, str]]] = {}
+        contents: dict[str, dict[str, dict[str, str]]] = {}
+        for _number, item in numbered:
+            object_id, name = str(item["cache_object_id"]), _archive_file_name(item)
+            if object_id not in self.extracted:
+                self.extracted[object_id] = self._tree(item)
+            listing = (self.extracted[object_id].get("extraction") or {}).get("members_tsv") or {}
+            if not listing.get("path"):
+                raise StoreError(f"The store's extraction of {name} recorded no member listing.")
+            tree, prefix = self.store.object_directory(object_id) / "t", placements[_file_key(item["path"])]
+            files = contents[name.casefold()] = {}
+            for row in _read_members_listing(Path(str(listing["path"]))):
+                if row.get("type") != "file" or row.get("disposition") != "extracted":
+                    continue
+                files[row["path"].casefold()] = row
+                natural = f"{prefix}/{row['path']}".strip("/")
+                other_tree, other = first.setdefault(natural.casefold(), (tree, row))
+                if not differ and (row["size"] != other["size"] or (
+                    row["crc32"].casefold() != other["crc32"].casefold() if row["crc32"] and other["crc32"]
+                    else not _same_bytes(other_tree / other["path"], tree / row["path"])
+                )):
+                    differ = natural
+
+        def refuse(why: str, **detail: Any) -> None:
+            raise CuratedSelectionError(
+                CURATED_SELECTION_MEMBER_UNRESOLVED, f"The curated selection of {self.unit_id} {why}.", **detail
+            )
+
+        names = [_archive_file_name(item).casefold() for _number, item in numbered]
+        kept = [(str(row.get("member_path") or ""), str(row.get("archive") or "")) for row in
+                [*(selection.get("rows_kept") or []), *(selection.get("added_members_admitted") or [])]]
+        keys = [member.replace("\\", "/").strip("/").casefold() for member, _archive in kept]
+        repeated = {key for key, count in Counter(keys).items() if count > 1}
+        seen: dict[Any, tuple[str, str]] = {}
+        for key, (member, archive) in zip(keys, kept):
+            if differ and names.count(archive.casefold()) != 1:
+                refuse(f"names {archive or 'no archive'} for {member}, which is no one archive of the unit, and its "
+                       f"archives hold different files of one name ({differ})", member_path=member)
+            if not differ and key not in repeated:
+                continue  # the archives agree, so only one path kept from two of them can be one file twice
+            content = frozenset(
+                (path[len(key):], item["size"], item["crc32"].casefold())
+                for path, item in contents.get(archive.casefold(), {}).items()
+                if item["crc32"] and (path == key or path.startswith(key + "/"))
+            )
+            same, held = seen.setdefault(content if differ else (key, content), (member, archive)) if content else (
+                member, archive)
+            if (same.casefold(), held.casefold()) != (member.casefold(), archive.casefold()):
+                refuse(f"keeps {same} of {held} and {member} of {archive}, which hold the same content: it would be "
+                       "analysed twice", member_path=member, archives=[held, archive])
+        if not differ:
+            return {}
+        if selection.get(PERSON_ACQUISITION_FIELD):
+            refuse("carries a person's acquisition decision, which names its input by path alone, and the unit's "
+                   f"archives hold different files of one name ({differ})")
+        # An input is matched by its path less leading folders too, so no folder of the unit's files may read as one.
+        folders = {part for path in [*first, *(str(item.get("target") or "").casefold() for item in self.placements)]
+                   for part in path.split("/")}
+        stem = "a"
+        while any(f"{stem}{number}" in folders for number, _item in numbered):
+            stem += "a"
+        block = self.project.repository_metadata.setdefault(
+            "archive_placements", {"schema": PLACEMENT_SCHEMA, "entries": [], "omitted": []}
+        )
+        entries = [{"archive": _archive_file_name(item), "member_path": "", "source_path": "",
+                    "placed_path": f"{stem}{number}", "reason": SAME_NAME_IN_SEVERAL_ARCHIVES}
+                   for number, item in numbered]
+        block["entries"].extend(entry for entry in entries if entry not in block["entries"])
+        return {_file_key(item["path"]): f"{stem}{number}" for number, item in numbered}
+
+    def extract(
+        self,
+        download: dict[str, Any],
+        placement: str,
+        number: int,
+        earlier: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+        """One archive's extraction, made once in the store, as this unit's record and members.
+
+        The same (record, members) _extract_into_data_root returns, with the members where materialise will
+        link them: under the data root at ``placement``.
+        """
+        sha256 = str(download.get("sha256") or "")
+        object_id = str(download["cache_object_id"])
+        name = _archive_file_name(download)
+        entry = self.extracted.pop(object_id, None) or self._tree(download)
         extraction = dict(entry.get("extraction") or {})
         listing = dict(extraction.get("members_tsv") or {})
         if not listing.get("path"):
@@ -3578,8 +3689,11 @@ class _StoreLease:
             block = self.project.repository_metadata.setdefault(
                 "archive_placements", {"schema": PLACEMENT_SCHEMA, "entries": [], "omitted": []}
             )
-            for field in ("entries", "omitted"):
-                block[field].extend(item for item in plan[field] if item not in block[field])
+            # An archive in a folder of its own is declared by its members' paths in it, without that folder.
+            own = any(item["placed_path"] == placement and not item["source_path"] for item in block["entries"])
+            entries = [{**item, "source_path": item["member_path"]} if own else item for item in plan["entries"]]
+            for field, found in (("entries", entries), ("omitted", plan["omitted"])):
+                block[field].extend(item for item in found if item not in block[field])
         else:
             _refuse_long_final_paths(rows, target, LEASE_EXTRACTION_LIMITS, name)
         members: list[tuple[str, dict[str, Any]]] = [
@@ -3761,6 +3875,11 @@ class _StoreLease:
         record["transferred_bytes"] = sum(int(item.get("transferred_bytes") or 0) for item in self.objects)
         record["waited_for_shared_download"] = sum(1 for item in self.objects if item.get("waited_for_lock"))
         return record
+
+
+def _archive_file_name(download: Mapping[str, Any]) -> str:
+    """The file name an archive of a store lease has: what a member's ``archive`` names it by."""
+    return Path(str(download.get("cache_object_path") or download.get("path") or "")).name
 
 
 def _rewritten_by_its_reader(source: Path) -> bool:
@@ -8846,7 +8965,8 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
     block = curated_block(part_manifest)
     if block is None:
         return
-    admitted = _admitted_by_member(block)
+    placements = metadata_entries((part_manifest.get("project") or {}).get("repository_metadata") or {})
+    admitted = _admitted_by_member(block, placements)
     data_root = str(part_manifest.get("input_directory") or "")
     lineage = {
         _file_key(str(row.get("path") or "")): row
@@ -8862,11 +8982,9 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
             if member:
                 members.add(member)
                 break
+    chosen = [admitted[member] for member in members]
     for field in ("rows_kept", "added_members_admitted"):
-        block[field] = [
-            row for row in block.get(field) or []
-            if isinstance(row, dict) and row.get("member_path") and relative_key(row["member_path"]) in members
-        ]
+        block[field] = [row for row in block.get(field) or [] if any(row is item for item in chosen)]
         block[field + "_count"] = len(block[field])
     project = part_manifest["project"]
     block["analysis_unit_key"] = project["analysis_unit_id"]
@@ -8875,7 +8993,7 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
         "acquisition_mode": project["acquisition_mode"],
         "ion_mode": project["ion_mode"],
     }
-    request = request_for_members(block.get(REQUEST_FIELD), list(members))
+    request = request_for_members(block.get(REQUEST_FIELD), [str(row["member_path"]) for row in chosen])
     if request is not None:
         input_keys = {relative_key(aif_input_key(path, data_root)) for path in part_manifest["input_candidates"]}
         request["by_input"] = {key: value for key, value in request["by_input"].items() if relative_key(key) in input_keys}

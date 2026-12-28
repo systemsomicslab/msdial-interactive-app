@@ -4,11 +4,17 @@ from pathlib import PurePosixPath
 from typing import Any, Callable, Iterable, Mapping
 
 SCHEMA = "msdial-archive-placements.v1"
+# Why an archive unpacks to a folder of its own (an entry with an empty source_path: all of that archive's paths).
+SAME_NAME_IN_SEVERAL_ARCHIVES = "same_name_in_several_archives"
 
 
 def relocate(path: str, entries: Iterable[Mapping[str, Any]], *, reverse: bool = False,
              archive: str = "") -> str:
-    """Translate a relative path on component boundaries; longest matching container wins."""
+    """Translate a relative path on component boundaries; longest matching container wins.
+
+    An entry with an empty source_path is a whole archive's: every path of it lies under placed_path. A path given
+    without its archive then has no one place and is refused, never taken from the first archive.
+    """
     source, target = ("placed_path", "source_path") if reverse else ("source_path", "placed_path")
     path = str(path).replace("\\", "/").strip("/")
     matches = []
@@ -17,9 +23,10 @@ def relocate(path: str, entries: Iterable[Mapping[str, Any]], *, reverse: bool =
             continue
         before = str(entry.get(source) or "").replace("\\", "/").strip("/")
         after = str(entry.get(target) or "").replace("\\", "/").strip("/")
-        if before and after and (path.casefold() == before.casefold()
-                                 or path.casefold().startswith(before.casefold() + "/")):
-            matches.append((len(before), after + path[len(before):]))
+        if (before or after) and (not before or path.casefold() == before.casefold()
+                                  or path.casefold().startswith(before.casefold() + "/")):
+            rest = path[len(before):].strip("/")
+            matches.append((len(before), "/".join(part for part in (after, rest) if part)))
     if len({value for length, value in matches if length == max((n for n, _ in matches), default=0)}) > 1:
         raise ValueError("Ambiguous cross-archive source placement")
     return max(matches, default=(0, path))[1]
@@ -28,6 +35,11 @@ def relocate(path: str, entries: Iterable[Mapping[str, Any]], *, reverse: bool =
 def metadata_entries(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
     block = metadata.get("archive_placements") or {}
     return list(block.get("entries") or []) if isinstance(block, Mapping) else []
+
+
+def in_own_folders(entries: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the unit's archives lie in folders of their own, because several hold one path with different bytes."""
+    return any(entry.get("reason") == SAME_NAME_IN_SEVERAL_ARCHIVES for entry in entries)
 
 
 def plan_short_containers(
