@@ -885,21 +885,27 @@ def unit_key(triage: Mapping[str, Any], child_key: str = "") -> str:
     return run_key(str(triage.get("unit_id") or ""), triage, child_key)
 
 
+def placed_member_key(row: Mapping[str, Any], placements: Iterable[Mapping[str, Any]] = ()) -> str:
+    """Where the lease put the member a row of the selection keeps, as a member key: its path in the folder of the
+    archive it names, where the unit's archive ``placements`` give one, else its path."""
+    from .archive_placement import relocate
+
+    return _member_key(relocate(_selection_member(row.get("member_path")), placements,
+                                archive=str(row.get("archive") or "")))
+
+
 def _admitted_by_member(
     block: Mapping[str, Any], placements: Iterable[Mapping[str, Any]] = ()
 ) -> dict[str, dict[str, Any]]:
     """{member key: what the selection said of it} for every input it admitted: its kept rows, and the added members
     a selection without kept rows runs on (added_members_admitted, row_index null).
 
-    With the unit's archive ``placements``, the key is where the lease put the member of the archive the row names, so
-    one path kept from two archives is two members.
+    With the unit's archive ``placements``, the key is where the lease put the member of the archive the row names
+    (placed_member_key), so one path kept from two archives is two members.
     """
-    from .archive_placement import relocate
-
     placements = list(placements)
     return {
-        _member_key(relocate(_selection_member(row.get("member_path")), placements,
-                             archive=str(row.get("archive") or ""))): row
+        placed_member_key(row, placements): row
         for row in [*(block.get("added_members_admitted") or []), *(block.get("rows_kept") or [])]
         if isinstance(row, dict)
     }

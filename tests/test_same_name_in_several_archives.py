@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import tarfile
 import unittest
 import zlib
 from pathlib import Path
@@ -20,8 +21,9 @@ from msdial_app.archive_placement import relocate
 from msdial_app.archives import ArchiveError, ExtractionLimits, _remove_tree
 from msdial_app.download_store import MaterializationCollision
 from msdial_app.person_acquisition import REQUEST_FIELD as PERSON_ACQUISITION_FIELD
-from msdial_app.repository_analysis_rows import build_repository_analysis_rows
+from msdial_app.repository_analysis_rows import build_repository_analysis_rows, order_rows
 from msdial_app.repository_reanalysis import create_download_lease, project_from_dict, read_manifest
+from msdial_app.sample_grouping import distinct_injection_order
 from test_accession_download_store import _Client, _Workspace, _zip
 from test_mzml_encoding import dda_spectra, mzml
 
@@ -42,6 +44,17 @@ ARCHIVES = {
 ROWS = [("C1", CELLS, "S1.mzML"), ("C2", CELLS, "S2.mzML"), ("M1", MEDIUM, "S1.mzML"), ("M2", MEDIUM, "S2.mzML")]
 
 
+def _tar(members: dict[str, bytes]) -> bytes:
+    """A tar.gz: an archive whose listing gives no CRC32."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+        for name, content in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return data.getvalue()
+
+
 def _item(archive: str | None, member: str, role: str = "sample") -> dict:
     return {"member_path": member, "archive": archive, "role": role, "ion_mode": "positive", "chromatography": "RP",
             "acquisition_mode": "DDA", "basis": "declared", "confidence": "high", "evidence": [], "rationale": "Synthetic."}
@@ -58,6 +71,8 @@ def _listing(archives: dict[str, dict[str, bytes]]) -> dict:
 
 
 class _Case(_Workspace):
+    unit = UNIT
+
     def setUp(self) -> None:
         super().setUp()
         limits = patch.object(repository_reanalysis, "LEASE_EXTRACTION_LIMITS", ExtractionLimits(reserve_bytes=0))
@@ -68,27 +83,30 @@ class _Case(_Workspace):
         _remove_tree(self.base)
         super().tearDown()
 
-    def triaged(self, *, rows=(), added=(), names=ROWS, archives=None, children=None):
-        archives = ARCHIVES if archives is None else archives
-        self.payloads = {f"https://repository.invalid/{name}": _zip(members) for name, members in archives.items()}
+    def triaged(self, *, rows=(), added=(), names=ROWS, archives=None, children=None, packed=None):
+        """``packed`` gives each archive's own bytes, where a test needs one archive under two names."""
+        if packed is None:
+            packed = {name: (_tar if name.endswith(".tar.gz") else _zip)(members)
+                      for name, members in (ARCHIVES if archives is None else archives).items()}
+        self.payloads = {f"https://repository.invalid/{name}": data for name, data in packed.items()}
         samples = [{"sample_id": sample, "raw_file": f"{sample}.raw", "attributes": {"Group": "All"}}
                    for sample, _archive, _member in names]
         handoff = {
             "schema": "msdial-repository-reanalysis-handoff.v1", "repository": "metabolomics_workbench",
-            "accession": ACCESSION, "analysis_unit_id": UNIT, "title": ACCESSION,
+            "accession": ACCESSION, "analysis_unit_id": self.unit, "title": ACCESSION,
             "technical_settings": {"separation": "LC-MS", "ion_mode": "Positive", "acquisition_mode": "DDA",
                                    "untargeted": True, "target_omics": "Metabolomics", "chromatography": "RP"},
             "files": [{"path": url.rsplit("/", 1)[1], "role": "raw", "size_bytes": len(data), "checksum": "",
                        "download_url": url} for url, data in self.payloads.items()],
             "sample_count": len(samples), "sample_metadata": samples, "blocking_reasons": [],
             "class_proposal": {
-                "proposal_id": "p1", "unit_id": UNIT, "status": "accepted", "selected_fields": [], "rationale": "None.",
+                "proposal_id": "p1", "unit_id": self.unit, "status": "accepted", "selected_fields": [], "rationale": "None.",
                 "contrast_definition": {"kind": "abstention", "class_label": "All", "reason": "no_declared_factor"},
                 "assignments": [{"sample_id": row["sample_id"], "class_label": "All"} for row in samples]},
         }
         triage = {
             "schema": "msdial-unit-triage.v2", "repository": "metabolomics_workbench", "accession": ACCESSION,
-            "unit_id": UNIT, "catalog_handoff_sha256": "ab" * 32, "catalog_row_count": len(samples),
+            "unit_id": self.unit, "catalog_handoff_sha256": "ab" * 32, "catalog_row_count": len(samples),
             "status": "ready", "phase": "pre_download", "decided_by": {}, "decided_at": "", "purpose": None,
             "unit_technical": {"ion_mode": "positive", "chromatography": "RP", "acquisition_mode": "DDA"},
             "rows": [{"row_index": index, "sample_id": samples[index]["sample_id"],
@@ -272,6 +290,61 @@ class EveryArchivesCopyRuns(_Case):
         self.assertNotIn("triage_archive", manifest["input_lineage"]["rows"][0])
 
 
+class AnArchiveIsWhatThisUnitsOwnEntryNames(_Case):
+    """The download store keeps the name under which bytes were first fetched, by any unit of the accession."""
+
+    PACKED = {name: _zip(ARCHIVES[name]) for name in (CELLS, MEDIUM)}
+
+    def kept_from(self, names: tuple[str, str], packed: dict[str, bytes]) -> dict:
+        rows = [(0, _item(names[0], "S1.mzML")), (1, _item(names[1], "S1.mzML"))]
+        handoff, triage = self.triaged(rows=rows, names=ROWS[:2], packed=packed)
+        manifest = self.lease(self.project(handoff, triage))
+        self.assertEqual("prepared", manifest["status"], manifest.get("download_failure"))
+        for row, archive in zip(sorted(manifest["input_lineage"]["rows"], key=lambda item: item["sample_id"]), names):
+            self.assertEqual(archive, row["triage_archive"])
+            self.assertTrue(row["source"]["archive"]["url"].endswith("/" + archive), row["source"]["archive"]["url"])
+        built = build_repository_analysis_rows(manifest)
+        self.assertEqual([], built["failures"])
+        return {row["sample_id"]: Path(row["file_path"]).read_bytes() for row in built["rows"]}
+
+    def test_a_deposit_whose_two_files_were_exchanged_is_read_by_the_names_it_has_now(self) -> None:
+        cells, medium = ARCHIVES[CELLS]["S1.mzML"], ARCHIVES[MEDIUM]["S1.mzML"]
+        self.unit = "AN-SYN-FIRST"
+        self.assertEqual({"C1": cells, "C2": medium}, self.kept_from((CELLS, MEDIUM), self.PACKED))
+        self.unit = "AN-SYN-SECOND"
+        exchanged = {CELLS: self.PACKED[MEDIUM], MEDIUM: self.PACKED[CELLS]}
+        self.assertEqual({"C1": medium, "C2": cells}, self.kept_from((CELLS, MEDIUM), exchanged))
+
+    def test_bytes_another_unit_fetched_under_another_name_are_this_units_archive(self) -> None:
+        self.unit = "AN-SYN-FIRST"
+        self.kept_from(("pellet.zip", MEDIUM), {"pellet.zip": self.PACKED[CELLS], MEDIUM: self.PACKED[MEDIUM]})
+        self.unit = "AN-SYN-SECOND"
+        got = self.kept_from((CELLS, MEDIUM), self.PACKED)
+        self.assertEqual({"C1": ARCHIVES[CELLS]["S1.mzML"], "C2": ARCHIVES[MEDIUM]["S1.mzML"]}, got)
+
+    def test_a_sample_that_names_its_archive_gets_it_whatever_the_store_calls_it(self) -> None:
+        packed = _zip({"Run_7.mzML": _bytes(7)})
+        for self.unit, name in (("AN-SYN-FIRST", "pellet.zip"), ("AN-SYN-SECOND", CELLS)):
+            handoff, _triage = self.triaged(names=ROWS[:1], packed={name: packed})
+            handoff["sample_metadata"][0]["raw_file"] = name
+            project, _workspace = mcp_server._project_from_analysis_unit_handoff(handoff)
+            manifest = self.lease(project)
+            self.assertEqual(["C1"], [row["sample_id"] for row in manifest["input_lineage"]["rows"]], name)
+            self.assertEqual("" if name != CELLS else CELLS,
+                             manifest["archive_extractions"][0].get("unit_archive_name", ""))
+
+    def test_two_names_of_one_archive_are_two_archives_of_the_unit(self) -> None:
+        packed = {CELLS: self.PACKED[CELLS], "copy.zip": self.PACKED[CELLS], MEDIUM: self.PACKED[MEDIUM]}
+        for number, name in enumerate((CELLS, "copy.zip")):
+            with self.subTest(archive=name):
+                self.unit = f"AN-SYN-{number}"
+                got = self.kept_from((name, MEDIUM), packed)
+                self.assertEqual({"C1": ARCHIVES[CELLS]["S1.mzML"], "C2": ARCHIVES[MEDIUM]["S1.mzML"]}, got)
+        self.unit = "AN-SYN-BOTH"
+        with self.assertRaisesRegex(cs.CuratedSelectionError, "same content"):
+            self.kept_from((CELLS, "copy.zip"), packed)
+
+
 class WhatIsAmbiguousStaysRefused(_Case):
     def test_without_a_curated_selection_the_unit_is_refused_as_before(self) -> None:
         handoff, _triage = self.triaged(names=[("S1", CELLS, "S1.mzML")])
@@ -311,6 +384,46 @@ class WhatIsAmbiguousStaysRefused(_Case):
             self.project(handoff, triage, listing=_listing(ARCHIVES))
         # Without a listing the decision record binds, the lease finds it.
         with self.assertRaisesRegex(cs.CuratedSelectionError, "same content"):
+            self.lease(self.project(handoff, triage))
+
+    def test_one_content_is_found_twice_where_the_listing_has_no_crc32(self) -> None:
+        # Two tars, and a tar beside a zip: equal sizes are compared byte by byte.
+        other = bytes(reversed(SAME))
+        for name, twin in (("cells.tar.gz", "medium.tar.gz"), ("cells.zip", "medium.tar.gz")):
+            for notes in ({}, {"notes.txt": b"other"}):
+                with self.subTest(archives=(name, twin), differ=bool(notes)):
+                    self.root = self.base / f"{name}-{len(notes)}"
+                    self.root.mkdir()
+                    archives = {name: {"S1.mzML": SAME, "notes.txt": b"one"},
+                                twin: {"S1.mzML": SAME, "notes.txt": b"one", **notes}}
+                    rows = [(0, _item(name, "S1.mzML")), (1, _item(twin, "S1.mzML"))]
+                    handoff, triage = self.triaged(rows=rows, names=ROWS[:2], archives=archives)
+                    with self.assertRaisesRegex(cs.CuratedSelectionError, "same content"):
+                        self.lease(self.project(handoff, triage))
+        self.root = self.base / "differ"
+        self.root.mkdir()
+        archives = {"cells.tar.gz": {"S1.mzML": SAME}, "medium.tar.gz": {"S1.mzML": other}}
+        rows = [(0, _item("cells.tar.gz", "S1.mzML")), (1, _item("medium.tar.gz", "S1.mzML"))]
+        handoff, triage = self.triaged(rows=rows, names=ROWS[:2], archives=archives)
+        manifest = self.lease(self.project(handoff, triage))
+        self.assertEqual({SAME, other}, {Path(item).read_bytes() for item in manifest["input_candidates"]})
+
+    def test_what_the_documents_say_stays_refused(self) -> None:
+        # docs/archive_placement.md: members under FILES/, and a loose file beside the archives.
+        archives = {name: {"FILES/S1.mzML": ARCHIVES[name]["S1.mzML"]} for name in (CELLS, MEDIUM)}
+        rows = [(0, _item(CELLS, "FILES/S1.mzML")), (1, _item(MEDIUM, "FILES/S1.mzML"))]
+        handoff, triage = self.triaged(rows=rows, names=ROWS[:2], archives=archives)
+        with self.assertRaisesRegex(ValueError, "not in the download"):
+            self.lease(self.project(handoff, triage))
+        self.root = self.base / "loose"
+        self.root.mkdir()
+        rows = [(0, _item(CELLS, "S1.mzML")), (1, _item(MEDIUM, "S1.mzML")), (2, _item(None, "S9.mzML"))]
+        handoff, triage = self.triaged(rows=rows, names=ROWS[:3])
+        url = "https://repository.invalid/S9.mzML"
+        self.payloads[url] = _bytes(9)
+        handoff["files"].append({"path": "S9.mzML", "role": "raw", "size_bytes": len(_bytes(9)), "checksum": "",
+                                 "download_url": url})
+        with self.assertRaisesRegex(cs.CuratedSelectionError, "no archive"):
             self.lease(self.project(handoff, triage))
 
     def test_a_member_its_archive_does_not_hold_is_never_taken_from_another(self) -> None:
@@ -391,6 +504,54 @@ class TheIdentityCarriesTheArchive(_Case):
         block = manifest["project"]["repository_metadata"]["curated_selection"]
         self.assertEqual([(2, MEDIUM, "S1.mzML")],
                          [(row["row_index"], row["archive"], row["member_path"]) for row in block["rows_kept"]])
+
+    def test_the_split_of_a_unit_keeps_every_row_that_names_one_of_its_files(self) -> None:
+        archives = {CELLS: {"S1.mzML": _bytes(2), "S2.mzML": _bytes(3)}}
+        rows = [(0, _item(CELLS, "S1.mzML")), (1, _item(CELLS, "S1.mzML")), (2, _item(CELLS, "S2.mzML"))]
+        handoff, triage = self.triaged(rows=rows, names=ROWS[:3], archives=archives)
+        manifest = {"project": self.project(handoff, triage), "input_directory": str(self.base / "data"),
+                    "input_candidates": [str(self.base / "data" / "S1.mzML")]}
+        repository_reanalysis._subset_split_curated_selection(manifest, {})
+        block = manifest["project"]["repository_metadata"]["curated_selection"]
+        self.assertEqual([0, 1], [row["row_index"] for row in block["rows_kept"]])
+
+
+class EveryFileHasAnOrderOfItsOwn(_Case):
+    def ordered(self, names: list[str]) -> tuple[list[tuple[str, int]], str]:
+        archives = {archive: {f"{name}.mzML": _bytes(2 + index + 20 * number) for index, name in enumerate(names)}
+                    for number, archive in enumerate((CELLS, MEDIUM))}
+        kept = [(f"{archive[0]}{index}", archive, member) for archive in archives
+                for index, member in enumerate(archives[archive])]
+        rows = [(index, _item(archive, member)) for index, (_sample, archive, member) in enumerate(kept)]
+        handoff, triage = self.triaged(rows=rows, names=kept, archives=archives)
+        manifest = self.lease(self.project(handoff, triage))
+        built = build_repository_analysis_rows(manifest)
+        record = order_rows(manifest, built)
+        found = [(Path(row["file_path"]).relative_to(manifest["input_directory"]).as_posix(), row["analytical_order"])
+                 for row in built["rows"]]
+        self.assertEqual([order for _path, order in found], [item["analytical_order"] for item in record["files"]])
+        return found, record["order_source"]
+
+    def test_two_files_of_one_name_never_share_a_number(self) -> None:
+        self.assertEqual(
+            ([("a1/S1.mzML", 1), ("a1/S2.mzML", 2), ("a2/S1.mzML", 3), ("a2/S2.mzML", 4)], "listing"),
+            self.ordered(["S1", "S2"]),
+        )
+
+    def test_an_order_the_names_give_stays_where_only_the_blanks_share_theirs(self) -> None:
+        names = ["Run_1", "Run_2", "Run_3", "Run_4", "Blank", "Blank"]
+        order = distinct_injection_order(names[::-1])
+        self.assertEqual(("embedded", [5, 6, 4, 3, 2, 1]), (order["chosen"], order["orders"]))
+
+    def test_an_ordinary_unit_keeps_the_numbers_it_had(self) -> None:
+        archives = {CELLS: {f"{folder}/{name}.mzML": _bytes(number + 2)
+                            for number, (folder, name) in enumerate((f, n) for f in "xy" for n in ("S1", "S2"))}}
+        rows = [(index, _item(CELLS, member)) for index, member in enumerate(archives[CELLS])]
+        handoff, triage = self.triaged(rows=rows, archives=archives)
+        manifest = self.lease(self.project(handoff, triage))
+        built = build_repository_analysis_rows(manifest)
+        self.assertEqual([3, 4, 3, 4], [row["analytical_order"] for row in built["rows"]])
+        self.assertEqual("listing", order_rows(manifest, built)["order_source"])
 
 
 if __name__ == "__main__":

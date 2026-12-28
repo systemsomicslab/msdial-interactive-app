@@ -110,6 +110,7 @@ from .repository_reanalysis import (
     with_order_source,
 )
 from . import wiff_fallback
+from .archive_placement import in_own_folders, metadata_entries
 from .curated_selection import (
     ANALYSIS_CSV_CANONICAL_FORM,
     CROSS_UNIT_REFUSALS,
@@ -118,7 +119,7 @@ from .curated_selection import (
     canonical_analysis_csv_sha256,
     reassigned_inputs,
 )
-from .sample_grouping import file_type_for, propose_injection_order
+from .sample_grouping import distinct_injection_order, file_type_for, propose_injection_order
 from .workflow import console_safe_text
 
 SCHEMA = "msdial-repository-analysis-csv.v1"
@@ -471,7 +472,12 @@ def build_repository_analysis_rows(
         excluded_inputs.append(record)
         if form:
             excluded_forms.add(form)
-    listing = propose_injection_order([Path(item).stem for item in kept])
+    stems = [Path(item).stem for item in kept]
+    listing = propose_injection_order(stems)
+    # Several archives of the unit hold files of one name (archive_placement.in_own_folders): each its own number.
+    own_numbers = distinct_injection_order(stems)["orders"] if in_own_folders(
+        metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
+    ) and len(set(stems)) < len(stems) else []
 
     for position, candidate in enumerate(kept, start=1):
         path = Path(candidate)
@@ -521,7 +527,7 @@ def build_repository_analysis_rows(
         order = metadata_integer(sample, ORDER_FIELDS) if sample else None
         if order is not None:
             declared_order_files.append(candidate)
-        listed = listing["orders"].get(stem, position)
+        listed = own_numbers[position - 1] if own_numbers else listing["orders"].get(stem, position)
         inferred = infer_analysis_file_type(sample) if sample else ""
         if is_unattributed:
             file_type, class_id = "Sample", unattributed_label

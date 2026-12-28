@@ -1991,6 +1991,7 @@ def create_download_lease(
         # Where each archive expands, by its download path: the data root for a bundle, the directory
         # it was listed in for a per-sample container or a single compressed file.
         placements: dict[str, str] = {}
+        own_folders: dict[str, str] = {}  # by source URL: two archives of one content are one file of the store
         taken: set[str] = set()
         verification = {
             "objects": 0, "md5_verified": 0, "not_declared": 0, "not_compared": 0, "archives_confirmed": 0,
@@ -2100,7 +2101,7 @@ def create_download_lease(
         extracted_from: dict[str, dict[str, Any]] = {}
         extracted_members: dict[str, dict[str, Any]] = {}
         if store_lease is not None:
-            placements.update(store_lease.own_folders(downloads, placements))
+            own_folders = store_lease.own_folders(downloads, placements)
         for item in downloads:
             if not item.get("archive"):
                 continue
@@ -2119,7 +2120,7 @@ def create_download_lease(
                 # Once in the store, for every unit; this unit's members are linked in at materialise.
                 record, members = store_lease.extract(
                     item,
-                    placements[_file_key(item["path"])],
+                    own_folders.get(item["source_url"], placements[_file_key(item["path"])]),
                     len(archive_extractions) + 1,
                     archive_extractions,
                 )
@@ -3462,6 +3463,10 @@ class _StoreLease:
         )
         if link_target is not None:
             self.placements.append({"url": url, "source": "object", "target": link_target})
+        else:
+            # What this unit's own entry calls the archive (_route_object). The store's file has the name under which
+            # any unit first fetched these bytes, which says nothing of this unit's archives.
+            result["archive_file_name"] = filename
         return result
 
     def _tree(self, download: dict[str, Any]) -> dict[str, Any]:
@@ -3498,7 +3503,7 @@ class _StoreLease:
         )
 
     def own_folders(self, downloads: list[dict[str, Any]], placements: Mapping[str, str]) -> dict[str, str]:
-        """{an archive's download key: the folder it unpacks to} where a curated unit's archives share a file name.
+        """{an archive's source URL: the folder it unpacks to} where a curated unit's archives share a file name.
 
         Two archives of one unit may hold one path with different bytes in each (cells.zip and medium.zip, each with
         its own S1.mzML). A curated selection says which archive each kept member is from, so every archive then
@@ -3514,7 +3519,17 @@ class _StoreLease:
             return {}
         differ = ""
         first: dict[str, tuple[Path, dict[str, str]]] = {}
-        contents: dict[str, dict[str, dict[str, str]]] = {}
+        contents: dict[str, dict[str, tuple[Path, dict[str, str]]]] = {}
+
+        def same_file(one: tuple[Path, dict[str, str]], other: tuple[Path, dict[str, str]]) -> bool:
+            (tree, row), (other_tree, twin) = one, other
+            if row["size"] != twin["size"]:
+                return False
+            if row["crc32"] and twin["crc32"]:
+                return row["crc32"].casefold() == twin["crc32"].casefold()
+            # A tar gives no CRC32: the extracted files themselves are compared.
+            return _same_bytes(tree / row["path"], other_tree / twin["path"])
+
         for _number, item in numbered:
             object_id, name = str(item["cache_object_id"]), _archive_file_name(item)
             if object_id not in self.extracted:
@@ -3527,13 +3542,10 @@ class _StoreLease:
             for row in _read_members_listing(Path(str(listing["path"]))):
                 if row.get("type") != "file" or row.get("disposition") != "extracted":
                     continue
-                files[row["path"].casefold()] = row
+                file = files[row["path"].casefold()] = (tree, row)
                 natural = f"{prefix}/{row['path']}".strip("/")
-                other_tree, other = first.setdefault(natural.casefold(), (tree, row))
-                if not differ and (row["size"] != other["size"] or (
-                    row["crc32"].casefold() != other["crc32"].casefold() if row["crc32"] and other["crc32"]
-                    else not _same_bytes(other_tree / other["path"], tree / row["path"])
-                )):
+                other = first.setdefault(natural.casefold(), file)
+                if not differ and other is not file and not same_file(other, file):
                     differ = natural
 
         def refuse(why: str, **detail: Any) -> None:
@@ -3546,23 +3558,24 @@ class _StoreLease:
                 [*(selection.get("rows_kept") or []), *(selection.get("added_members_admitted") or [])]]
         keys = [member.replace("\\", "/").strip("/").casefold() for member, _archive in kept]
         repeated = {key for key, count in Counter(keys).items() if count > 1}
-        seen: dict[Any, tuple[str, str]] = {}
+        seen: dict[Any, list[tuple[str, str, dict[str, tuple[Path, dict[str, str]]]]]] = {}
         for key, (member, archive) in zip(keys, kept):
             if differ and names.count(archive.casefold()) != 1:
                 refuse(f"names {archive or 'no archive'} for {member}, which is no one archive of the unit, and its "
                        f"archives hold different files of one name ({differ})", member_path=member)
             if not differ and key not in repeated:
                 continue  # the archives agree, so only one path kept from two of them can be one file twice
-            content = frozenset(
-                (path[len(key):], item["size"], item["crc32"].casefold())
-                for path, item in contents.get(archive.casefold(), {}).items()
-                if item["crc32"] and (path == key or path.startswith(key + "/"))
-            )
-            same, held = seen.setdefault(content if differ else (key, content), (member, archive)) if content else (
-                member, archive)
-            if (same.casefold(), held.casefold()) != (member.casefold(), archive.casefold()):
-                refuse(f"keeps {same} of {held} and {member} of {archive}, which hold the same content: it would be "
-                       "analysed twice", member_path=member, archives=[held, archive])
+            files = {path[len(key):]: file for path, file in contents.get(archive.casefold(), {}).items()
+                     if path == key or path.startswith(key + "/")}
+            # Files of the same places and sizes are compared; nothing else can be one content.
+            alike = seen.setdefault((not differ and key, frozenset((path, row["size"]) for path, (_tree, row)
+                                                                   in files.items())), [])
+            for same, held, others in alike if files else ():
+                if (same.casefold(), held.casefold()) != (member.casefold(), archive.casefold()) and all(
+                        same_file(others[path], file) for path, file in files.items()):
+                    refuse(f"keeps {same} of {held} and {member} of {archive}, which hold the same content: it would "
+                           "be analysed twice", member_path=member, archives=[held, archive])
+            alike.append((member, archive, files))
         if not differ:
             return {}
         if selection.get(PERSON_ACQUISITION_FIELD):
@@ -3581,7 +3594,7 @@ class _StoreLease:
                     "placed_path": f"{stem}{number}", "reason": SAME_NAME_IN_SEVERAL_ARCHIVES}
                    for number, item in numbered]
         block["entries"].extend(entry for entry in entries if entry not in block["entries"])
-        return {_file_key(item["path"]): f"{stem}{number}" for number, item in numbered}
+        return {item["source_url"]: f"{stem}{number}" for number, item in numbered}
 
     def extract(
         self,
@@ -3713,6 +3726,8 @@ class _StoreLease:
             "container_path": "/".join(part for part in (placement, container_root) if part),
             "source_url": str(download.get("source_url") or ""),
             "download_path": str(download.get("path") or ""),
+            # archive_name is the store's, which the member listing uses; this unit's own, where it is another.
+            **({"unit_archive_name": name} if name != str(extraction.get("archive_name") or "") else {}),
             "extracted_file_count": len(members),
             "store_extraction": {
                 "object_id": object_id,
@@ -3878,8 +3893,9 @@ class _StoreLease:
 
 
 def _archive_file_name(download: Mapping[str, Any]) -> str:
-    """The file name an archive of a store lease has: what a member's ``archive`` names it by."""
-    return Path(str(download.get("cache_object_path") or download.get("path") or "")).name
+    """The file name this unit's own repository entry gives an archive of a store lease (_StoreLease.fetch): what a
+    member's ``archive`` names it by."""
+    return str(download["archive_file_name"])
 
 
 def _rewritten_by_its_reader(source: Path) -> bool:
@@ -8958,7 +8974,7 @@ def split_unit_by_acquisition(manifest_path: Path, confirmed: bool = False) -> d
 
 def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: dict[str, str]) -> None:
     """Keep a split child's admitted members and request, preserving the source triage/evidence hashes."""
-    from .curated_selection import _admitted_by_member, curated_block, member_for
+    from .curated_selection import _admitted_by_member, curated_block, member_for, placed_member_key
     from .person_acquisition import REQUEST_FIELD, relative_key, request_for_members
     from .raw_metadata_preflight import aif_input_key
 
@@ -8984,7 +9000,9 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
                 break
     chosen = [admitted[member] for member in members]
     for field in ("rows_kept", "added_members_admitted"):
-        block[field] = [row for row in block.get(field) or [] if any(row is item for item in chosen)]
+        # By the placed member, so that every row naming a file of the part is kept, not the last one alone.
+        block[field] = [row for row in block.get(field) or [] if isinstance(row, dict) and row.get("member_path")
+                        and placed_member_key(row, placements) in members]
         block[field + "_count"] = len(block[field])
     project = part_manifest["project"]
     block["analysis_unit_key"] = project["analysis_unit_id"]
@@ -15158,7 +15176,9 @@ def _archive_sample_attribution(
     by_label: dict[tuple[int, str], str] = {}
     for index, record in enumerate(archive_extractions):
         outer_label = str(record.get("archive_name") or "")
-        outer = "" if str(record.get("source_url") or "") in study_archives else owner(outer_label)
+        # A sample names the archive as this unit lists it, which is not always the name the store's listing has.
+        named_here = str(record.get("unit_archive_name") or outer_label)
+        outer = "" if str(record.get("source_url") or "") in study_archives else owner(named_here)
         if outer:
             by_label[(index, outer_label)] = outer
         pending = [(nested, outer) for nested in record.get("nested") or [] if isinstance(nested, dict)]
@@ -16302,7 +16322,7 @@ def with_order_source(
     if paths and declared_here == len(paths):
         source = DECLARED_ORDER_SOURCE
     else:
-        from .sample_grouping import propose_injection_order
+        from .sample_grouping import distinct_injection_order, propose_injection_order
 
         # The order the files were recognised with: re-derived from the same names, and trusted only
         # where it gives every recognised file the order it has.
@@ -16312,6 +16332,12 @@ def with_order_source(
             str((proposal.get("orders") or {}).get(name)) == str(item.get("analytical_order"))
             for name, item in zip(names, recognized)
         )
+        if not consistent and len(set(names)) < len(names):
+            # Files of one name with a number each, as a unit whose archives share file names gets them.
+            proposal = distinct_injection_order(names)
+            consistent = [str(number) for number in proposal["orders"]] == [
+                str(item.get("analytical_order")) for item in recognized
+            ]
         chosen = proposal.get("chosen") if consistent else None
         source = chosen if chosen in {EMBEDDED_ORDER_SOURCE, LISTING_ORDER_SOURCE} else None
     result["order_source"] = source

@@ -39,7 +39,22 @@ of the archive its item names, and the lineage row says which archive that is
 (`triage_archive`). A folder of the unit's own files named like one of these
 gives another prefix (`aa1`).
 
-The selection has to name the archive of each kept member. The lease refuses an
-item that names no one archive of the unit, one content kept twice, and a
-person's acquisition decision, which names its input by path alone. Archives
-that agree on every path they share keep their usual layout.
+An archive is what this unit's own repository entry calls it (the file name of
+its URL, `archive_file_name` in the download record). The download store keeps
+the name under which any unit first fetched the same bytes; that name decides
+nothing. Without acquisition times in the raw headers, two files of one name
+get an analytical order each, archive by archive.
+
+The selection has to name the archive of each kept member. These stay refused:
+
+- an item that names no one archive of the unit;
+- one content kept twice. Sizes and CRC32 are compared, and the extracted files
+  where a listing has no CRC32 (tar);
+- a child that keeps a path from several archives, and a person's acquisition
+  decision, since both name their input by path alone;
+- archives whose members lie under a `FILES/` folder (`declared analysis inputs
+  are not in the download`), although one archive alone may have such a folder;
+- a kept repository file outside any archive, beside the archives: it has no
+  archive to name.
+
+Archives that agree on every path they share keep their usual layout.

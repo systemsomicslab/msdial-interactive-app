@@ -258,3 +258,17 @@ def propose_injection_order(names: Iterable[str]) -> dict[str, Any]:
             {"label": "file listing order", "orders": listing, "chosen": False},
         ],
     }
+
+
+def distinct_injection_order(names: Iterable[str]) -> dict[str, Any]:
+    """propose_injection_order for files of which several may have one name: {chosen, orders, reason}, with ``orders`` a
+    list of one number for each file, in the order given and none twice. Files the names cannot tell apart follow each
+    other as listed; where the names give no sequence, the listing's order is every file's."""
+    all_names = [str(name) for name in names]
+    proposal = propose_injection_order(all_names)
+    ranked = sorted(range(len(all_names)), key=lambda index: (
+        proposal["orders"][all_names[index]] if proposal["chosen"] == "embedded" else 0, index
+    ))
+    numbers = {index: rank for rank, index in enumerate(ranked, start=1)}
+    return {"chosen": proposal["chosen"], "orders": [numbers[index] for index in range(len(all_names))],
+            "reason": proposal["reason"]}
