@@ -434,8 +434,10 @@ For an accession-to-mzTab-M workflow, prefer the higher-level repository tools:
   gives `selection_sha256` (msdial-selection-canonical.v1) its crc32 and size.
   `workspace_unit_key` gives a reopened unit a folder of its own. A triage that does not
   hold returns its `curated_selection_*` code with `retryable: false`, before any download.
-  0.5.88: a kept member whose size or CRC32 in the download is not the approved listing's
-  refuses the unit at the lease (`curated_selection_content_mismatch`); nothing is deleted.
+  0.5.88: a kept member whose size or CRC32 in the download is not the approved listing's, or
+  whose `.wiff.scan` is not, refuses the unit at the lease (`curated_selection_content_mismatch`).
+  The comparison deletes nothing. What it could not compare is in the extract stage's
+  `kept_member_content`, with the reason.
   0.5.70: a triage keeping no Catalog row runs on its `added_members` (typed by role, in
   the run's one Class); a triage with `polarity_split` ({ion_mode, reason
   polarity_switching, parent_unit_id, sibling_ion_mode}) runs as `<unit_id>-pos` or

@@ -604,7 +604,8 @@ unit's handoff; a Both unit also names its single-polarity child
    its archive member path, so the lease of the whole archive admits only those.
    A kept member that has another size or CRC32 in the download than the listing
    it was approved with refuses the unit (`curated_selection_content_mismatch`,
-   0.5.88; docs/archive_placement.md);
+   0.5.88; docs/archive_placement.md), and so does the `.wiff.scan` or another
+   file its reader opens with it;
 3. records `repository_metadata.curated_selection`: every hash (triage, decision
    record, handoff, and the selection in `msdial-selection-canonical.v1` with the
    crc32 and size of the archive listing the record binds), who decided it, rows
