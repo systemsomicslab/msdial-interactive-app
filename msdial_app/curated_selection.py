@@ -192,6 +192,21 @@ def _selection_member(path: Any) -> str:
     return str(path or "").replace("\\", "/").strip().strip("/")
 
 
+def _listed_member(listing: Mapping[str, Mapping[str, Any]], member: Any, archive: Any) -> Mapping[str, Any]:
+    """What the listing says of a member: the named archive's own row where several archives hold the path, else the
+    path's (parse_archive_listing). {} for an archive the listing does not have for a path whose archives differ, so
+    that one archive's content is never stated under another's name."""
+    listed = listing.get(_selection_member(member).casefold()) or {}
+    others = listed.get("other_archives") or {}
+    named = str(archive or "").casefold()
+    if not named or named == str(listed.get("archive") or "").casefold():
+        return listed
+    if named in others:
+        return others[named]
+    content = (listed.get("crc32"), listed.get("size"))
+    return listed if all((row.get("crc32"), row.get("size")) == content for row in others.values()) else {}
+
+
 def selection_canonical(
     triage: Mapping[str, Any],
     listing: Mapping[str, Mapping[str, Any]] | None = None,
@@ -233,7 +248,7 @@ def selection_canonical(
         member = _selection_member(item.get("member_path"))
         if allowed is not None and member.casefold() not in allowed:
             continue
-        listed = (listing.get(member.casefold()) or {}) if member else {}
+        listed = _listed_member(listing, member, item.get("archive"))
         crc32, size = listed.get("crc32"), listed.get("size")
         entries.append({
             "unit_id": str(triage["unit_id"]),
@@ -267,8 +282,10 @@ ARCHIVE_LISTING_COLUMNS = ("archive", "path", "size", "crc32")
 
 def parse_archive_listing(data: bytes, listing: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     """An archive listing TSV (columns archive, path, size, crc32; others ignored) as selection_canonical reads it:
-    {case-folded member path: {archive, crc32, size}}. The first row of a path wins; ``listing`` is extended in place
-    when given (a record binding one listing per archive). Raises ValueError for a size that is not a whole number."""
+    {case-folded member path: {archive, crc32, size}}. The first row of a path wins; the row another archive has for
+    that path is kept beside it, in its other_archives by that archive's case-folded name. ``listing`` is extended in
+    place when given (a record binding one listing per archive). Raises ValueError for a size that is not a whole
+    number."""
     found: dict[str, dict[str, Any]] = listing if listing is not None else {}
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), delimiter="\t")
     for record in reader:
@@ -278,11 +295,15 @@ def parse_archive_listing(data: bytes, listing: dict[str, dict[str, Any]] | None
         size = str(record.get("size") or "").strip()
         if size and not size.isdigit():
             raise ValueError(f"The archive listing gives size {size!r} for {member}.")
-        found.setdefault(member.casefold(), {
+        row = {
             "archive": str(record.get("archive") or "").strip() or None,
             "crc32": str(record.get("crc32") or "").strip() or None,
             "size": int(size) if size else None,
-        })
+        }
+        first = found.setdefault(member.casefold(), row)
+        archive = str(row["archive"] or "").casefold()
+        if archive and archive != str(first["archive"] or "").casefold():
+            first.setdefault("other_archives", {}).setdefault(archive, row)
     return found
 
 
@@ -864,26 +885,82 @@ def unit_key(triage: Mapping[str, Any], child_key: str = "") -> str:
     return run_key(str(triage.get("unit_id") or ""), triage, child_key)
 
 
-def _admitted_by_member(block: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def placed_member_key(row: Mapping[str, Any], placements: Iterable[Mapping[str, Any]] = ()) -> str:
+    """Where the lease put the member a row of the selection keeps, as a member key: its path in the folder of the
+    archive it names, where the unit's archive ``placements`` give one, else its path."""
+    from .archive_placement import relocate
+
+    return _member_key(relocate(_selection_member(row.get("member_path")), placements,
+                                archive=str(row.get("archive") or "")))
+
+
+def _admitted_by_member(
+    block: Mapping[str, Any], placements: Iterable[Mapping[str, Any]] = ()
+) -> dict[str, dict[str, Any]]:
     """{member key: what the selection said of it} for every input it admitted: its kept rows, and the added members
-    a selection without kept rows runs on (added_members_admitted, row_index null)."""
-    found = {_member_key(row.get("member_path")): row for row in block.get("added_members_admitted") or []
-             if isinstance(row, dict)}
-    found.update({_member_key(row.get("member_path")): row for row in block.get("rows_kept") or []
-                  if isinstance(row, dict)})
-    return found
+    a selection without kept rows runs on (added_members_admitted, row_index null).
+
+    With the unit's archive ``placements``, the key is where the lease put the member of the archive the row names
+    (placed_member_key), so one path kept from two archives is two members.
+    """
+    placements = list(placements)
+    return {
+        placed_member_key(row, placements): row
+        for row in [*(block.get("added_members_admitted") or []), *(block.get("rows_kept") or [])]
+        if isinstance(row, dict)
+    }
 
 
-def _added_sample_ids(members: list[str]) -> list[str]:
-    """A sample id for each added member: its stem, or its path less the suffix where two members share a stem."""
-    stems = [PurePosixPath(member).stem for member in members]
+def _added_sample_ids(members: list[str], archives: list[str]) -> list[str]:
+    """A sample id for each added member: its stem, or its path less the suffix where two members share a stem, with
+    its archive's name before that where two archives hold the path."""
     counts: dict[str, int] = {}
-    for stem in stems:
-        counts[stem.casefold()] = counts.get(stem.casefold(), 0) + 1
+    held: dict[str, set[str]] = {}
+    paths = [str(PurePosixPath(member).with_suffix("")) for member in members]
+    for member, path, archive in zip(members, paths, archives):
+        stem = PurePosixPath(member).stem.casefold()
+        counts[stem] = counts.get(stem, 0) + 1
+        held.setdefault(path.casefold(), set()).add(archive.casefold())
     return [
-        stem if counts[stem.casefold()] == 1 else str(PurePosixPath(member).with_suffix(""))
-        for stem, member in zip(stems, members)
+        PurePosixPath(member).stem if counts[PurePosixPath(member).stem.casefold()] == 1
+        else path if len(held[path.casefold()]) == 1
+        else f"{archive}/{path}"
+        for member, path, archive in zip(members, paths, archives)
     ]
+
+
+def _refuse_ambiguous_archives(
+    items: list[dict[str, Any]], key: str, child: Mapping[str, Any] | None, listing: Mapping[str, Mapping[str, Any]]
+) -> None:
+    """Refuse a selection that keeps one path from several archives without saying which file each item is.
+
+    Such a path stands for one file per archive, so each item has to name its archive, a child (which names its
+    members by path alone) cannot hold it, and two archives' copies of one content, by the size and CRC32 the
+    listing gives, are one file that would be analysed twice.
+    """
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        by_path.setdefault(_member_key(item.get("member_path")), []).append(item)
+    for same in by_path.values():
+        archives = {str(item.get("archive") or "").casefold(): item for item in same}
+        if len(archives) < 2:
+            continue
+        member = str(same[0]["member_path"])
+        names = sorted(str(item.get("archive") or "(no archive)") for item in archives.values())
+        contents = [(row.get("size"), str(row["crc32"]).upper().zfill(8))
+                    for row in (_listed_member(listing, member, name) for name in archives) if row.get("crc32")]
+        why = (
+            "not every item names its archive" if "" in archives
+            else f"child {child.get('child_key')!r} names its members by path alone" if child is not None
+            else "two of them hold the same content, which would be analysed twice" if len(set(contents)) < len(contents)
+            else ""
+        )
+        if why:
+            raise CuratedSelectionError(
+                CURATED_SELECTION_MEMBER_UNRESOLVED,
+                f"{key} keeps {member} from several archives ({', '.join(names)}), and {why}.",
+                member_path=member, archives=names,
+            )
 
 
 def added_class_proposal(
@@ -1172,6 +1249,7 @@ def apply_curated_selection(
             row_indices=unresolved[:50],
             **({"added_member_positions": unresolved_added[:50]} if unresolved_added else {}),
         )
+    _refuse_ambiguous_archives([*kept, *added], key, child, listing or {})
     # A polarity_split child's files hold both polarities, so a row may state switching (or both) as well as its
     # polarity; a row stating the other polarity alone is still refused.
     allowed = {ion} | ({"both", "switching"} if split is not None else set())
@@ -1341,7 +1419,8 @@ def apply_curated_selection(
         for name, value in dict(handoff.get("unit_attributes") or {}).items()
         if not any(token in str(name).casefold() for token in ("type", "class", "group", "sample"))
     }
-    for item, member, sample_id in zip(ordered, members, _added_sample_ids(members)):
+    sample_ids = _added_sample_ids(members, [str(item.get("archive") or "") for item in ordered])
+    for item, member, sample_id in zip(ordered, members, sample_ids):
         role = str(item.get("role") or "").strip().casefold()
         file_type = _ROLE_FILE_TYPE.get(role, "")
         kept_samples.append(
@@ -1479,12 +1558,12 @@ def _relative(path_text: str, data_root: str) -> str:
     return path.strip("/")
 
 
-def member_for(path_text: str, data_root: str, members: Iterable[str], placements: Iterable[Mapping[str, Any]] = ()) -> str:
-    """The kept member path an input on disk is: its path under the data root, or that path less leading folders (the
-    folder an archive unpacked into), ending on a path boundary with the member. The longest member wins; '' for none.
+def member_for(path_text: str, data_root: str, members: Iterable[str]) -> str:
+    """The kept member (a key of _admitted_by_member) an input on disk is: its path under the data root, or that path
+    less leading folders (the folder an archive unpacked into), ending on a path boundary with the member. The longest
+    member wins; '' for none.
     """
-    from .archive_placement import relocate
-    relative = _member_key(relocate(_relative(path_text, data_root), placements, reverse=True))
+    relative = _member_key(_relative(path_text, data_root))
     best = ""
     for member in members:
         key = _member_key(member)
@@ -1500,13 +1579,10 @@ def _conversion_source(row: Mapping[str, Any]) -> str:
     return str(conversion.get("source_path") or "").strip()
 
 
-def _input_member(path: str, source: str, data_root: str, members: Iterable[str],
-                  placements: Iterable[Mapping[str, Any]] = ()) -> str:
+def _input_member(path: str, source: str, data_root: str, members: Iterable[str]) -> str:
     """The kept member an input is. A converted input is the member it was read from (``source``), whatever member its
     own name resembles; its own path is asked only where that names none."""
-    return (member_for(source, data_root, members, placements) if source else "") or member_for(
-        path, data_root, members, placements
-    )
+    return (member_for(source, data_root, members) if source else "") or member_for(path, data_root, members)
 
 
 def _below(path_text: Any, directory: str) -> str:
@@ -1539,27 +1615,27 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
         return "", CONVERSION_AMBIGUOUS if own else CONVERSION_NOT_RECORDED
     if not _conversion_completed(manifest, path):
         return "", CONVERSION_NOT_RECORDED
-    from .archive_placement import metadata_entries, relocate
-    placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
-    admitted = _admitted_by_member(block)
+    from .archive_placement import metadata_entries
+    admitted = _admitted_by_member(block, metadata_entries(manifest["project"]["repository_metadata"]) if block else ())
 
     def member_of(original: str) -> str:
         below = _below(original, data_root)
-        return member_for(below, "", admitted, placements) if below else ""
+        return member_for(below, "", admitted) if below else ""
 
     key, source = next(iter(own.items()))
     member = member_of(source)
     written = str(PurePosixPath(_below(source, data_root) or "-").with_suffix(".mzML"))
     if not member or _member_key(_below(path, _raw_directory(manifest) + "/converted")) != _member_key(written):
         return "", ""
+    named = _member_key(admitted[member].get("member_path"))
     archives = {
         str(row.get("archive") or "").strip().casefold()
         for row in [*(block.get("rows_kept") or []), *(block.get("added_members_admitted") or [])]
-        if isinstance(row, dict) and _member_key(row.get("member_path")) == member
+        if isinstance(row, dict) and _member_key(row.get("member_path")) == named
     }
     if len(archives) > 1:
         return "", CONVERSION_AMBIGUOUS
-    if _member_key(relocate(_below(source, data_root), placements, reverse=True)) != member:
+    if _member_key(_below(source, data_root)) != member:
         lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
         originals = {name: text for found in sources.values() for name, text in found.items()}
         for row in [*(lineage.get("rows") or []), *(lineage.get("excluded") or [])]:
@@ -1567,7 +1643,7 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
                 originals[_file_key(row["path"])] = str(row["path"])
         if any(name != key and member_of(text) == member for name, text in originals.items()):
             return "", CONVERSION_AMBIGUOUS
-    return member, ""
+    return named, ""
 
 
 def curated_block(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1635,7 +1711,8 @@ def reassigned_inputs(manifest: Mapping[str, Any], rows: list[dict[str, Any]]) -
         from .repository_reanalysis import project_from_dict, unit_chromatography
         if unit_chromatography(project_from_dict(project)).casefold() != claim["chromatography"].casefold():
             raise ValueError("The member reassignment chromatography differs from the run")
-        matching = [d for d in declarations if _member_key(d.get("path")) == _member_key(claim["member_path"])]
+        matching = [d for d in declarations if _member_key(d.get("path")) == _member_key(claim["member_path"])
+                    and str(d.get("archive") or "").casefold() == str(claim["archive"]).casefold()]
         if (len(matching) != 1 or contract.member_key(matching[0].get("archive"), matching[0].get("path")) != key
                 or matching[0].get("sample_id") != claim["sample_id"]):
             raise ValueError("The member reassignment lacks one exact approved input declaration")
@@ -1650,18 +1727,20 @@ def reassigned_inputs(manifest: Mapping[str, Any], rows: list[dict[str, Any]]) -
 
 
 def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) -> None:
-    """Mark each lineage row the curated selection admitted: selected_by, triage_row_index and the member it is."""
+    """Mark each lineage row the curated selection admitted: selected_by, triage_row_index and the member it is; and,
+    where the unit's archives share file names (each in its own folder), the archive and the sample the selection gives
+    it, since the file's name reads as a row of either archive."""
     metadata = getattr(project, "repository_metadata", None)
     block = metadata.get("curated_selection") if isinstance(metadata, dict) else None
     if not isinstance(block, dict):
         return
-    by_member = _admitted_by_member(block)
-    from .archive_placement import metadata_entries
+    from .archive_placement import in_own_folders, metadata_entries
     placements = metadata_entries(metadata)
+    by_member = _admitted_by_member(block, placements)
     for row in [*(table.get("rows") or []), *(table.get("excluded") or [])]:
         if not isinstance(row, dict):
             continue
-        member = _input_member(str(row.get("path") or ""), _conversion_source(row), str(data_root), by_member, placements)
+        member = _input_member(str(row.get("path") or ""), _conversion_source(row), str(data_root), by_member)
         if member:
             kept = by_member[member]
             row["selected_by"] = "curated_selection"
@@ -1669,6 +1748,9 @@ def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) ->
             row["triage_member_path"] = kept.get("member_path")
             if kept.get("added_member"):
                 row["triage_added_member"] = True
+            if in_own_folders(placements):
+                row["triage_archive"] = kept.get("archive")
+                row["sample_id"] = str(kept.get("sample_id") or row.get("sample_id") or "")
         else:
             row["selected_by"] = "curated_selection_unmatched"
 
@@ -1811,21 +1893,21 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
     preflight = manifest.get("raw_metadata_preflight") if isinstance(manifest.get("raw_metadata_preflight"), dict) else {}
     summary = preflight.get("summary") if isinstance(preflight.get("summary"), dict) else {}
     per_file = [item for item in summary.get("per_file") or [] if isinstance(item, dict) and item.get("file")]
-    by_member = _admitted_by_member(block)
+    from .archive_placement import in_own_folders, metadata_entries
+    placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
+    by_member = _admitted_by_member(block, placements)
     applied = block.get("applied_technical") if isinstance(block.get("applied_technical"), dict) else {}
     split = isinstance(block.get("polarity_split"), dict)
     data_root = str(manifest.get("input_directory") or "")
     raw_directory = _raw_directory(manifest)
     sources = _conversion_sources(manifest)
-    from .archive_placement import metadata_entries
-    placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
     files: list[dict[str, Any]] = []
     disagreements: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in per_file:
         path = str(entry["file"])
         # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
-        member = _input_member(path, sources.get(_file_key(path), ""), data_root, by_member, placements)
+        member = _input_member(path, sources.get(_file_key(path), ""), data_root, by_member)
         relative = _portable_path(path, data_root, raw_directory)
         if not member:
             item = {"file": relative, "member_path": None, "result": "disagree", "reason": "not_in_selection",
@@ -1856,6 +1938,7 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
         item = {
             "file": relative,
             "member_path": row.get("member_path"),
+            **({"archive": row.get("archive")} if in_own_folders(placements) else {}),
             "row_index": row.get("row_index"),
             "basis": row.get("basis"),
             "outcome": outcome,
@@ -2124,7 +2207,8 @@ def _unit_view(
             chromatography = unit_chromatography(project_from_dict(dict(project)))
         except (TypeError, ValueError, KeyError):
             chromatography = ""
-    kept = _admitted_by_member(block)
+    from .archive_placement import metadata_entries
+    kept = _admitted_by_member(block, metadata_entries(project.get("repository_metadata") or {}))
     split = block.get("polarity_split")
     split_polarity = _POLARITY.get(str((split or {}).get("ion_mode") or "").casefold(), "") if isinstance(split, dict) else ""
     bases = {str(row.get("basis") or "") for row in kept.values()}
@@ -2141,9 +2225,7 @@ def _unit_view(
             continue
         path = str(row["path"])
         relative = _relative(path, data_root)
-        from .archive_placement import metadata_entries
-        placements = metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
-        member = _input_member(path, _conversion_source(row), data_root, kept, placements)
+        member = _input_member(path, _conversion_source(row), data_root, kept)
         role = str((kept.get(member) or {}).get("role") or "").strip().casefold() if member else ""
         name = PurePosixPath(relative).name
         sample_id = str(row.get("sample_id") or "")

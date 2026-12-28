@@ -4,6 +4,39 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.86] - Unreleased
+
+### Added
+- A unit whose archives hold one file name with different contents (`cells.zip` and `medium.zip`, each with its own
+  `S1.mzML`) runs under a curated selection that names the archive of each kept member. Every archive of such a unit
+  unpacks to a folder of its own (`a1`, `a2`), each kept member is matched only in the folder of its archive, and
+  `archive_placements` records it (reason `same_name_in_several_archives`). The lineage gives the archive of each
+  input, and the analysis CSV gives each its own file name, as it does for any two files of one name. Until now the
+  lease refused the unit with `same_path`, whatever was selected.
+- An archive listing keeps the size and CRC32 each archive gives for such a path, and the selection's hash takes those
+  of the archive an item names. The hash of a selection that names the first listed archive, or none, is unchanged.
+  An item that names an archive the listing does not have for such a path gets no size and no CRC32, never those of
+  another archive.
+- An added member whose path another archive holds too gets a sample id with its archive's name (`cells.zip/S1`).
+- Two files of one name in such a unit each get their own analytical order where the raw headers give no acquisition
+  time. The order is the listing's, archive by archive, or the one a number in the file names gives.
+
+### Changed
+- A curated selection is refused (`curated_selection_member_unresolved`) when it keeps one path from several archives
+  and an item names no archive, a child names its members by path alone, or two copies hold the same content, which
+  would be analysed twice. The lease also refuses it when the archives differ and a kept member names no one archive
+  of the unit, or a person's acquisition decision names its input by path alone. Where an archive's listing has no
+  CRC32 (tar), the lease compares the extracted files. A unit without a curated selection, or a lease without the
+  download store, is refused as before.
+- Two kinds of such units stay refused: archives whose members lie under a `FILES/` folder, and a unit that also keeps
+  a repository file outside any archive.
+
+### Fixed
+- An archive is known by the name this unit's own repository entry gives it (`archive_file_name` in its download
+  record). It was known by the name under which the download store first saw the same bytes, for any unit of the
+  accession. Where that name was another, the unit could be refused, or a sample that names its archive found no file.
+  The extraction record then gives both names (`archive_name` is the store's, `unit_archive_name` this unit's).
+
 ## [0.5.85] - Unreleased
 
 ### Fixed
