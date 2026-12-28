@@ -4,6 +4,26 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.88] - Unreleased
+
+### Fixed
+- A kept member that is not the file that was approved now refuses the unit (`curated_selection_content_mismatch`).
+  The approved selection states the size and CRC32 its archive listing gives each kept member, and the lease never
+  compared them with what it unpacked. A deposit that exchanged the contents of two archives after the approval, and
+  that declares no checksum, was prepared without a warning, and each sample got the other's file. The refusal names
+  each member with its approved and its found values, in the message and in `download_failure.refusal`. It is final for
+  the triage as written, and it deletes nothing.
+- The size and the CRC32 are compared, each where the listing gives it. A vendor folder is compared by the files the
+  listing has in it. An input converted from mzXML is compared by the mzXML.
+- No archive is read again for it. The CRC32 of a zip, 7z or rar member is the one of the archive's own directory,
+  which the extraction checked, also where another unit unpacked the archive. A file is read only where the listing
+  gives a CRC32 and the archive has none (tar).
+
+### Added
+- Each kept item the listing gives a size or CRC32 for carries it (`listed`), and the lease's extract stage records the
+  comparison (`kept_member_content`: members, those that match, those compared by size alone, those not compared, and
+  where each CRC32 came from). A unit without a curated selection, or without a listing, records what it did before.
+
 ## [0.5.87] - Unreleased
 
 ### Changed

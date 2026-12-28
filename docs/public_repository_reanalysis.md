@@ -601,7 +601,10 @@ unit's handoff; a Both unit also names its single-polarity child
    approval, that the approval names its manifest and the manifest carries this
    triage's sha256 for the unit, its decision record's, and its `selection_sha256`;
 2. cuts the sample rows to the kept rows and declares one input per kept row by
-   its archive member path, so the lease of the whole archive admits only those;
+   its archive member path, so the lease of the whole archive admits only those.
+   A kept member that has another size or CRC32 in the download than the listing
+   it was approved with refuses the unit (`curated_selection_content_mismatch`,
+   0.5.88; docs/archive_placement.md);
 3. records `repository_metadata.curated_selection`: every hash (triage, decision
    record, handoff, and the selection in `msdial-selection-canonical.v1` with the
    crc32 and size of the archive listing the record binds), who decided it, rows
