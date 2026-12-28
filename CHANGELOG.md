@@ -4,6 +4,24 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.85] - Unreleased
+
+### Fixed
+- A person's acquisition decision now reaches a file the lease converted from mzXML to mzML. The preflight refused
+  every such file as `person_acquisition_input_member_mismatch`, because the lease did not read the conversion its
+  lineage row records (`source.conversion.source_path`) and left the row without its archive member. The member of a
+  converted input is now the file its recorded conversion was read from, in the lineage row, the header
+  reconciliation, the replay projection and the person's decision, and in each part of a split unit. A unit leased
+  by an earlier version is read the same way.
+- The converted file's own name and place are never enough for a person's decision. The whole unit is still held,
+  with a reason, where the conversion is not recorded as completed (`person_acquisition_conversion_not_recorded`),
+  where two sources are recorded for the file, where two files could be the approved member, or where the member path
+  is kept from two archives (`person_acquisition_conversion_ambiguous`), and where the source is another member than
+  the approved one, lies outside the data root, is not the file whose mzML is written at that place, or the lineage
+  row names another member (`person_acquisition_input_member_mismatch`).
+- The cross-unit check reads the role of a converted input from the member it was read from, not from the converted
+  file's name. A converted QC of a neutral name was compared as a sample, and a sample named like a QC was left out.
+
 ## [0.5.84] - Unreleased
 
 ### Fixed

@@ -1092,7 +1092,7 @@ class AConvertedMzxmlIsItsSourcesRow(unittest.TestCase):
             }}},
             "input_lineage": {"rows": [{
                 "path": root + "/converted/POS/S1.mzML", "kind": "converted", "sample_id": "S1",
-                "source": {"conversion": {"path": root + "/data/POS/S1.mzXML",
+                "source": {"conversion": {"source_path": root + "/data/POS/S1.mzXML",
                                           "source_row": {"path": root + "/data/POS/S1.mzXML", "kind": "file",
                                                          "checksums": {"sha256": "ab" * 32}}}},
             }]},
