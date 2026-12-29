@@ -425,9 +425,9 @@ For an accession-to-mzTab-M workflow, prefer the higher-level repository tools:
   unit so a shared object is kept until it has run.
 - `curated_selection_path` (0.5.69) on the plan and download tools, and
   `curated_selection_paths` on the batch plan, hold a Catalog unit to its triage file
-  (msdial-unit-triage.v1): its kept rows only, declared by archive member path. A
-  Both unit needs `curated_selection_child_key` (a list of entries in the batch plan
-  plans both children). A rewritten handoff copy is tied to the triaged original by
+  (msdial-unit-triage.v1): its kept rows and added members only, declared by archive
+  member path. A Both unit needs `curated_selection_child_key` (a list of entries in the
+  batch plan plans both children). A rewritten handoff copy is tied to the triaged original by
   `original_handoff_sha256` with the bytes to compare it with (`original_handoff_path`,
   or the decision record's `catalog_handoff` input); `decision_record_path` names the
   record (else `<triage file stem>.record.json` beside the triage), whose archive listing
@@ -438,8 +438,11 @@ For an accession-to-mzTab-M workflow, prefer the higher-level repository tools:
   whose `.wiff.scan` is not, refuses the unit at the lease (`curated_selection_content_mismatch`).
   The comparison deletes nothing. What it could not compare is in the extract stage's
   `kept_member_content`, with the reason.
-  0.5.70: a triage keeping no Catalog row runs on its `added_members` (typed by role, in
-  the run's one Class); a triage with `polarity_split` ({ion_mode, reason
+  0.5.90: the triage's `added_members` (QCs, blanks, MS/MS runs no Catalog row names) run
+  beside its kept rows, typed by role, in the run's one Class, or `Unattributed` beside a
+  contrast. A `mixed` run whose kept files are all DDA or MS1 is declared DDA.
+  0.5.70: a triage keeping no Catalog row runs on its `added_members` alone; one with
+  `polarity_split` ({ion_mode, reason
   polarity_switching, parent_unit_id, sibling_ion_mode}) runs as `<unit_id>-pos` or
   `<unit_id>-neg`, reading the switching files' scans of its own polarity.
 - `msdial_repository_cross_unit_check`: after every sibling unit's preflight, compare
