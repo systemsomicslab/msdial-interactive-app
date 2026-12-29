@@ -4,6 +4,22 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.89] - Unreleased
+
+### Changed
+- The current pinned raw-metadata extractor is msrawdataworkbench `7cd4389a2` with MsdialWorkbench `f0583493a`, built as
+  `RawMetadataExtractor-7cd4389a2-f0583493a` (inventory `844513c643e8c445`, provenance verified). `plan_extractor_build`
+  and `extractor_build_root` default to it. The `5f604462d` build stays a built pin that a campaign accepts, as do
+  `a12293c61` and `592b6dbce`. Compared with `5f604462d`:
+  - #63: a Thermo mzML whose filter strings carry the data-dependent flag `d` on at least 95 % of the sampled MS2 scans
+    reads as DDA, also where the file records no isolation width. Such files read as `Unknown` before when more than a
+    quarter of their precursor targets repeated, and a campaign left them out.
+  - #44, #52, #54, #56 and #62 are in it as well (Shimadzu and netCDF reads serialised, rdam package names, negative
+    intensities clamped, the recalibrated state of Bruker data).
+  - On about 60 real files (Thermo, Waters, Agilent, SCIEX and Shimadzu data, and mzML) every record is the `5f604462d`
+    build's, but for the evidence and confidence of the method in Thermo mzML, which now name the flag.
+- A campaign's `extractor_not_pinned` refusal lists the four built pins, current first.
+
 ## [0.5.88] - Unreleased
 
 ### Fixed

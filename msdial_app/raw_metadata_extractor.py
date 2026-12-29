@@ -51,6 +51,20 @@ PIN_BUILT = "built"
 PIN_PLANNED = "planned"
 PINNED_BUILDS: tuple[dict[str, str], ...] = (
     {
+        RAW_TREE: "7cd4389a219241f7bf58c764bbd469ae187b3898",
+        COMMON_TREE: "f0583493a44e73723f53ae312e33955f62052dd7",
+        "state": PIN_BUILT,
+        "recorded": "2026-12-29",
+        # msrawdataworkbench master 7cd4389a2: #63 (a Thermo mzML whose filter strings carry the data-dependent
+        # flag 'd' on at least 95% of its MS2 scans is DDA, also where the file has no isolation width), with #44
+        # (Shimadzu load serialised), #52 (rdam package names), #54 (netCDF reads serialised), #56 (negative
+        # intensities clamped) and #62 (the recalibrated state of Bruker data) merged since 5f604462d. Built as
+        # RawMetadataExtractor-7cd4389a2-f0583493a, inventory 844513c643e8c445, provenance verified. On about 60
+        # real files (Thermo, Waters, Agilent, SCIEX and Shimadzu data, and mzML) every record equals the 5f604462d
+        # build's, but for the evidence and confidence of the method in Thermo mzML, which now name the flag.
+        "note": "Thermo data-dependent flag in mzML filter strings (msrawdataworkbench #63) with MsdialWorkbench master",
+    },
+    {
         RAW_TREE: "5f604462d7bd61141bf764ca04ce52bf3f6452c9",
         COMMON_TREE: "f0583493a44e73723f53ae312e33955f62052dd7",
         "state": PIN_BUILT,
