@@ -4,6 +4,20 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.92] - Unreleased
+
+### Fixed
+- The preview of a raw-data deletion, which every campaign deletion draws first, reads each object of the download store
+  once. It read all claims of an object again for each of the object's URLs. The empty files of vendor raw folders are
+  one object: with 1,005 URLs that was two million reads and 202 s on a hard disk, and four times as much for twice the
+  URLs. It is 4 s now. What the preview says is unchanged.
+- A collection leaves an object that another URL came to share while the collection took its locks, and reports it as
+  `busy`. It held the locks of the URLs it had read before, not the new one's. A unit whose first empty file arrived in
+  that moment lost the object under its live claim, and its lease failed (`Object ... is not ready`).
+
+The stall of a collection with a heartbeat thread for each lock has been repaired since 0.5.84. A new test collects an
+object of 2,000 URLs with one heartbeat thread.
+
 ## [0.5.91] - Unreleased
 
 ### Fixed

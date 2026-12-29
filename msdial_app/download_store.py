@@ -1012,10 +1012,8 @@ class DownloadStore:
 
     def live_claims(self, object_id: str) -> list[dict[str, Any]]:
         """Claims that keep an object: live, and naming it (or, while pending, its URL's current object)."""
-        entry = self.entry(object_id) or {}
-        keys = sorted({item.get("url_key") for item in entry.get("urls") or [] if item.get("url_key")})
         live = []
-        for key in keys:
+        for key in _entry_url_keys(self.entry(object_id) or {}):
             index = _read_json(self.index_path(key)) or {}
             for path in _claim_files(self.root / "claims" / key):
                 claim = _read_json(path)
@@ -1745,7 +1743,8 @@ class DownloadStore:
         record's file, the units it covered and the releases that freed the object) and
         members.tsv; its obj, t and partial files go. The decision and the collection are made
         under the URL's claim lock, so a claim written meanwhile is never deleted from under. An
-        object whose locks are held is left for a later pass rather than waited for.
+        object whose locks are held is left for a later pass rather than waited for, and so is one
+        that another URL came to share while its locks were taken: gc does not hold that URL's.
         """
         authority = _gc_authority(authorization)
         result: dict[str, Any] = {
@@ -1778,7 +1777,7 @@ class DownloadStore:
             entry = self.entry(object_id)
             if not entry or entry.get("state") == "collected":
                 continue
-            keys = sorted({item.get("url_key") for item in entry.get("urls") or [] if item.get("url_key")})
+            keys = _entry_url_keys(entry)
             names = [f"u-{key}" for key in keys] + [f"o-{object_id}"] + [f"c-{key}" for key in keys]
             with self._try_locks(names, job_id) as held:
                 if not held:
@@ -1787,6 +1786,10 @@ class DownloadStore:
                 # Read again under the locks: a consumer may have changed it since.
                 entry = self.entry(object_id)
                 if not entry or entry.get("state") == "collected":
+                    continue
+                if _entry_url_keys(entry) != keys:
+                    # A URL under fetch gave the same bytes meanwhile; its claim may not name the object yet.
+                    result["busy"].append(object_id)
                     continue
                 live = self.live_claims(object_id)
                 if live:
@@ -2672,6 +2675,11 @@ def _sorted_children(directory: Path) -> list[Path]:
         return sorted(directory.iterdir())
     except (FileNotFoundError, NotADirectoryError):
         return []
+
+
+def _entry_url_keys(entry: Mapping[str, Any]) -> list[str]:
+    """The keys of every URL that served the object's bytes."""
+    return sorted({item.get("url_key") for item in entry.get("urls") or [] if item.get("url_key")})
 
 
 def _claim_files(directory: Path) -> list[Path]:

@@ -11051,12 +11051,15 @@ def _store_release_preview(manifest: dict[str, Any], linked_bytes: int) -> dict[
         if not claims:
             return None
         objects = []
+        # Each object is read once, whatever the number of its URLs: live_claims reads the claims of them all, and the
+        # empty files of vendor raw folders are one object of a thousand URLs.
+        read: dict[str, tuple[dict[str, Any] | None, list[str]]] = {}
         for claim in claims:
             object_id = claim.get("object_id") or (store.lookup(str(claim.get("url") or "")) or {}).get("object_id")
-            entry = store.entry(object_id) if object_id else None
-            others = sorted(
-                {item["unit_id"] for item in store.live_claims(object_id) if item.get("unit_id") != unit}
-            ) if object_id else []
+            if object_id and object_id not in read:
+                holders = {item["unit_id"] for item in store.live_claims(object_id) if item.get("unit_id") != unit}
+                read[object_id] = store.entry(object_id), sorted(holders)
+            entry, others = read[object_id] if object_id else (None, [])
             objects.append(
                 {
                     "url": claim.get("url"),

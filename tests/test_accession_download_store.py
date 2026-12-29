@@ -564,6 +564,30 @@ class TheDeletionPreviewSaysWhatTheStoreKeeps(_Workspace):
         self.assertEqual(len(payload), store["bytes_collectable_after_release"])
         self.assertIn("frees none of them", store["collection"])
 
+    def test_an_object_of_many_urls_is_read_once(self) -> None:
+        """Its claims were read once for each of its URLs: two million files for a thousand empty ones."""
+        same = {f"FILES/same{index}.mzML": f"{BASE}same{index}.mzML" for index in range(6)}
+        files = {**same, "FILES/own.mzML": BASE + "own.mzML"}
+        payloads = {url: _mzml("same") if name in same else _mzml("own, and longer") for name, url in files.items()}
+        manifest = Path(self.campaign_lease(_project("unit-a", files), _Client(payloads), self.approval(["unit-a"]))
+                        ["manifest_path"])
+        self.validate(manifest)
+        self.store().claim(BASE + "same3.mzML", "unit-b", source="batch_plan")
+
+        with patch.object(DownloadStore, "live_claims", autospec=True, side_effect=DownloadStore.live_claims) as read:
+            preview = plan_download_cleanup(manifest)["download_store"]
+
+        self.assertEqual(2, read.call_count, "once for each object, not for each claim")
+        self.assertEqual(7, preview["claims"])
+        self.assertEqual(
+            {url: ["unit-b"] if name in same else [] for name, url in files.items()},
+            {item["url"]: item["kept_for_units"] for item in preview["objects"]},
+        )
+        self.assertEqual({"ready"}, {item["object_state"] for item in preview["objects"]})
+        self.assertEqual({url: len(data) for url, data in payloads.items()},
+                         {item["url"]: item["size_bytes"] for item in preview["objects"]})
+        self.assertEqual(len(_mzml("own, and longer")), preview["bytes_collectable_after_release"])
+
     def test_an_archives_collectable_bytes_count_its_extraction_tree(self) -> None:
         data = _zip({f"st/S{index}.mzML": _mzml("x" * 4000 + str(index)) for index in range(3)})
         url = "https://example.org/st.zip"
