@@ -73,7 +73,7 @@ import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .repository_metadata import (
     _write_analysis_csv,
@@ -116,6 +116,7 @@ from .curated_selection import (
     CROSS_UNIT_REFUSALS,
     CURATED_SELECTION_REFUSALS,
     TRIAGE_HEADER_DISAGREEMENT,
+    added_member_rows,
     canonical_analysis_csv_sha256,
     reassigned_inputs,
 )
@@ -166,6 +167,46 @@ def unattributed_class(manifest: dict[str, Any]) -> str:
     if isinstance(contrast, dict) and str(contrast.get("kind") or "") == "abstention":
         return str(contrast.get("class_label") or "").strip() or "All"
     return UNATTRIBUTED_CLASS
+
+
+def _csv_file_type(row: dict[str, Any] | None, stem: str) -> str:
+    """An input's file type: what its sample row says (infer_analysis_file_type), else what its name says."""
+    inferred = infer_analysis_file_type(row) if row else ""
+    return inferred if inferred and inferred != "Sample" else file_type_for(stem)
+
+
+def _added_file_type(row: dict[str, Any], read: Callable[[dict[str, Any]], str]) -> str:
+    """The file type of an archive member a curated selection adds beside the unit's rows: the QC or Blank its role
+    states, else what ``read`` reads of its file's own name. Its sample id is not read, since that may be its path
+    (_added_sample_ids), whose folders are no statement of the file: QC/S4.mzML added as a sample is no QC."""
+    stated = str((row.get("values") or {}).get("sample_type") or "")
+    if stated in {"QC", "Blank"}:
+        return stated
+    return read({**row, "sample_id": Path(str(row.get("raw_file") or "")).stem})
+
+
+def _number_by_name(
+    rows: list[dict[str, Any]], added: set[int], numbered: Callable[[list[str]], list[int]]
+) -> None:
+    """Give each row without a declared order its number by name (listing_order, analytical_order).
+
+    The archive members a curated selection adds beside the unit's rows (``added``) are not read with them: they follow
+    the highest order of the unit's own rows, by their own names, and have no listing_order. Read together, one
+    added name can hide the sequence the unit's names give (ST004039: ..._Pos_Pool1 beside ..._Pos_1 to ..._Pos_18, which
+    are then in alphabetical order), and an added file can get the order a row declares or another file's of the same
+    name (qc/S1 beside data/S1), which is refused at the run's start (workflow.analytical_order_issues). The headers'
+    start times outrank all of these (order_rows).
+    """
+    own = [row for row in rows if row["sample_row_index"] not in added] or rows
+    for row, number in zip(own, numbered([Path(row["input_path"]).stem for row in own])):
+        row["listing_order"] = number
+        if row["analytical_order"] is None:
+            row["analytical_order"] = number
+    beside = [row for row in rows if row["listing_order"] is None]
+    last = max((row["analytical_order"] for row in own), default=0)
+    by_name = distinct_injection_order([Path(row["input_path"]).stem for row in beside])["orders"]
+    for row, number in zip(beside, by_name):
+        row["analytical_order"] = last + number
 
 
 def _is_unattributed(lineage_row: dict[str, Any] | None) -> bool:
@@ -367,6 +408,7 @@ def build_repository_analysis_rows(
     # and their id's, which the name-matching path has always read, and their raw file's alone, which tells
     # the rows of one sample apart.
     samples = [row for row in workspace.get("rows") or [] if isinstance(row, dict)]
+    added = added_member_rows(samples)
     rows_of_id: dict[str, list[int]] = {}
     by_key: dict[str, list[int]] = {}
     file_keys: list[set[str]] = []
@@ -472,14 +514,17 @@ def build_repository_analysis_rows(
         excluded_inputs.append(record)
         if form:
             excluded_forms.add(form)
-    stems = [Path(item).stem for item in kept]
-    listing = propose_injection_order(stems)
     # Several archives of the unit hold files of one name (archive_placement.in_own_folders): each its own number.
-    own_numbers = distinct_injection_order(stems)["orders"] if in_own_folders(
-        metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {})
-    ) and len(set(stems)) < len(stems) else []
+    own_folders = in_own_folders(metadata_entries((manifest.get("project") or {}).get("repository_metadata") or {}))
 
-    for position, candidate in enumerate(kept, start=1):
+    def numbered(stems: list[str]) -> list[int]:
+        """Each file's place by its name, among these files in the order listed."""
+        if own_folders and len(set(stems)) < len(stems):
+            return distinct_injection_order(stems)["orders"]
+        listing = propose_injection_order(stems)["orders"]
+        return [listing.get(stem, position) for position, stem in enumerate(stems, start=1)]
+
+    for candidate in kept:
         path = Path(candidate)
         key = _file_key(candidate)
         lineage_row = lineage_by_key.get(key)
@@ -524,15 +569,14 @@ def build_repository_analysis_rows(
         # last suffix, so a folder x.raw is x and a file x.mzML is x.
         stem, suffix = path.stem, path.suffix
         batch = metadata_integer(sample, BATCH_FIELDS) if sample else None
-        order = metadata_integer(sample, ORDER_FIELDS) if sample else None
+        order = metadata_integer(sample, ORDER_FIELDS) if sample and index not in added else None
         if order is not None:
             declared_order_files.append(candidate)
-        listed = own_numbers[position - 1] if own_numbers else listing["orders"].get(stem, position)
-        inferred = infer_analysis_file_type(sample) if sample else ""
         if is_unattributed:
             file_type, class_id = "Sample", unattributed_label
         else:
-            file_type = inferred if inferred and inferred != "Sample" else file_type_for(stem)
+            file_type = (_added_file_type(sample, lambda row: _csv_file_type(row, stem)) if index in added
+                         else _csv_file_type(sample, stem))
             class_id = str((sample or {}).get("class_id") or "") or "Sample"
         row: dict[str, Any] = {
             "file_path": candidate,
@@ -541,7 +585,8 @@ def build_repository_analysis_rows(
             "class_id": class_id,
             "acquisition_type": acquisition,
             "batch_order": batch if batch is not None else 1,
-            "analytical_order": order if order is not None else listed,
+            # The order the sample row declares; the others' is their number by name (_number_by_name, below).
+            "analytical_order": order,
             "factor": 1,
             "sample_id": unattributed[-1]["sample_id"] if is_unattributed else str((sample or {}).get("sample_id") or ""),
             # Which of the sample's rows this input is, by its position in the unit's sample_metadata and its
@@ -556,7 +601,7 @@ def build_repository_analysis_rows(
             if index is not None or is_unattributed
             else "",
             "input_path": candidate,
-            "listing_order": listed,
+            "listing_order": None,
             "acquisition_type_source": source,
             "console_alias": None,
         }
@@ -578,6 +623,7 @@ def build_repository_analysis_rows(
                 "reasons": reasons,
             }
         rows.append(row)
+    _number_by_name(rows, added, numbered)
 
     # A file_name the Console writes twice (its .mdpeak and containers are named by it) is made unique by
     # the input's digest; the lineage records which name each input was given.
@@ -1042,8 +1088,6 @@ def attribution_coverage(
         unit_chromatography,
     )
 
-    from .curated_selection import added_member_rows
-
     project = manifest.get("project") or {}
     typed = project_from_dict(project)
     polarity = str(typed.ion_mode or "").strip().capitalize()
@@ -1147,6 +1191,13 @@ def attribution_coverage(
         for source, stated in stated_by_source.items()
     }
     read_chromatography = any(read_by_source.values())
+
+    def file_type(index: int, row: dict[str, Any], reading: dict[str, Any]) -> str:
+        names = list(reading["names"]) or split_names(row)
+        if index in added:
+            return _added_file_type(row, lambda item: _row_file_type(item, names))
+        return _row_file_type(row, names)
+
     for index, row in enumerate(samples):
         reading = sample_raw_file_reading(row, typed)
         sample_id = str(row.get("sample_id") or "")
@@ -1191,13 +1242,13 @@ def attribution_coverage(
             if any(r.get("sample_row_index") == index and _file_key(str(r.get("input_path") or "")) in reassignments
                    for r in built["rows"]):
                 reassigned_reasons[index] = why
-                types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
+                types[index] = file_type(index, row, reading)
                 (blanks if types[index] == "Blank" else declared).append(index)
                 continue
             another_unit.append({"sample_row_index": index, "sample_id": sample_id, "reason": why})
-            another_types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
+            another_types[index] = file_type(index, row, reading)
             continue
-        types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
+        types[index] = file_type(index, row, reading)
         if index not in added:
             (blanks if types[index] == "Blank" else declared).append(index)
     admitted = [index for index in declared if index in covered]
@@ -1446,7 +1497,9 @@ def order_rows(manifest: dict[str, Any], built: dict[str, Any]) -> dict[str, Any
         ),
         inputs,
         built.get("declared_order_files") or [],
-        [{"file_path": row["input_path"], "analytical_order": row["listing_order"]} for row in rows],
+        # The names the unit's own rows were numbered by. An added member's was not read with them (_number_by_name).
+        [{"file_path": row["input_path"], "analytical_order": row["listing_order"]} for row in rows
+         if row["listing_order"] is not None],
     )
     orders = record.get("orders") or {}
     for row in rows:
