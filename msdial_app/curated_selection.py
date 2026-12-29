@@ -1018,6 +1018,25 @@ def _refuse_ambiguous_archives(
             )
 
 
+def _refuse_members_kept_twice(kept: list[dict[str, Any]], added: list[dict[str, Any]], key: str) -> None:
+    """Refuse an added member that is also a kept row's member, or that is added twice: one file would be two samples,
+    and its declared row would lose it. (_refuse_ambiguous_archives has refused one path whose archive is unstated.)"""
+    held = {(str(row.get("archive") or "").casefold(), _member_key(row.get("member_path"))) for row in kept}
+    twice = []
+    for item in added:
+        member = (str(item.get("archive") or "").casefold(), _member_key(item.get("member_path")))
+        if member in held:
+            twice.append(str(item["member_path"]))
+        held.add(member)
+    if twice:
+        raise CuratedSelectionError(
+            CURATED_SELECTION_MEMBER_UNRESOLVED,
+            f"{key} adds {len(twice)} archive member(s) it already keeps, as a Catalog row's or as another added "
+            f"member ({', '.join(twice[:5])}); one file is one sample.",
+            member_paths=twice[:50],
+        )
+
+
 def _assigned_labels(proposal: Mapping[str, Any]) -> list[str]:
     return sorted({str(item.get("class_label") or "").strip() for item in proposal.get("assignments") or []
                    if isinstance(item, dict)} - {""})
@@ -1033,21 +1052,31 @@ def _run_class(proposal: Mapping[str, Any]) -> str:
     return labels[0] if len(labels) == 1 else ""
 
 
-def added_member_class(proposal: Mapping[str, Any]) -> str:
-    """The Class an added member takes beside kept rows: the run's one Class (_run_class), else the Class of any file no
-    Catalog row names (UNATTRIBUTED_CLASS), which is no side of the contrast: where the proposal itself assigns or names
-    that label, another is made of it."""
+def class_outside(labels: Iterable[str]) -> str:
+    """The Class of a file no Catalog row names (UNATTRIBUTED_CLASS) beside samples of the Classes ``labels``: where one
+    of them is that label itself, another is made of it."""
     from .raw_metadata_preflight import UNATTRIBUTED_CLASS
     from .repository_metadata import class_token
 
-    label = _run_class(proposal)
-    if label:
-        return label
-    sides = {class_token(item).casefold() for item in [*_assigned_labels(proposal), *_contrast_groups(proposal)]}
+    taken = {class_token(item).casefold() for item in labels}
     label = UNATTRIBUTED_CLASS
-    while class_token(label).casefold() in sides:
+    while class_token(label).casefold() in taken:
         label += " added member"
     return label
+
+
+def added_member_class(proposal: Mapping[str, Any]) -> str:
+    """The Class an added member takes beside kept rows: the run's one Class (_run_class), else one that is no side of
+    the contrast, whether the proposal assigns the side or only names it (class_outside)."""
+    return _run_class(proposal) or class_outside([*_assigned_labels(proposal), *_contrast_groups(proposal)])
+
+
+def added_members_warning(count: int, label: str) -> str:
+    """What a Class proposal says of the added members a run holds beside its rows. A split part says its own count."""
+    return (
+        f"This run also holds {count} archive member(s) no Catalog row names, which the proposal did not "
+        f"assign: the curated selection adds them, each in Class {label}."
+    )
 
 
 def with_added_members(
@@ -1064,11 +1093,7 @@ def with_added_members(
         " The archive members no Catalog row names (added_members) are no part of the proposal; each is in Class "
         f"{label}."
     )
-    cut["warnings"] = [
-        *(cut.get("warnings") or []),
-        f"This run also holds {len(sample_ids)} archive member(s) no Catalog row names, which the proposal did not "
-        f"assign: the curated selection adds them, each in Class {label}.",
-    ]
+    cut["warnings"] = [*(cut.get("warnings") or []), added_members_warning(len(sample_ids), label)]
     return cut
 
 
@@ -1357,6 +1382,8 @@ def apply_curated_selection(
             **({"added_member_positions": unresolved_added[:50]} if unresolved_added else {}),
         )
     _refuse_ambiguous_archives([*kept, *added], key, child, listing or {})
+    if kept:
+        _refuse_members_kept_twice(kept, added, key)
     # A polarity_split child's files hold both polarities, so a row may state switching (or both) as well as its
     # polarity; a row stating the other polarity alone is still refused.
     allowed = {ion} | ({"both", "switching"} if split is not None else set())

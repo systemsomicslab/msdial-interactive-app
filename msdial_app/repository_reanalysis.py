@@ -8807,7 +8807,8 @@ def _part_label(part: dict[str, Any]) -> str:
 
 
 def _part_class_proposal(
-    parent_proposal: dict[str, Any], sample_ids: set[str], parent_unit_id: str, mode: str, label: str = ""
+    parent_proposal: dict[str, Any], sample_ids: set[str], parent_unit_id: str, mode: str, label: str = "",
+    added_ids: Iterable[str] = (),
 ) -> dict[str, Any]:
     """The parent's accepted Class proposal, restricted to one part's samples, saying so.
 
@@ -8815,14 +8816,24 @@ def _part_class_proposal(
     provenance has to carry besides it is that this run holds only some of those samples: MTBLS2207's
     DDA part was about to record "Class ... across 11 samples" for a run of six. The warnings travel
     into the run's class_proposal_provenance, so that is where it is said.
+
+    ``added_ids`` are the samples a curated selection added beside the parent's rows (added_member_rows). The proposal
+    never assigned them, so they are no Class level of the part's and none of its counted samples: a part with one side
+    of a contrast and a pooled QC carries no contrast. How many of them the part holds is said apart.
     """
+    from .curated_selection import added_members_warning
+
     if not parent_proposal:
         return {}
+    added_ids = set(added_ids)
     label = label or mode
     proposal = copy.deepcopy(parent_proposal)
     every = list(proposal.get("assignments") or [])
     kept = [item for item in every if str(item.get("sample_id") or "") in sample_ids]
-    levels = sorted({str(item.get("class_label") or "") for item in kept})
+    assigned = [item for item in kept if str(item.get("sample_id") or "") not in added_ids]
+    assigned_in_parent = sum(str(item.get("sample_id") or "") not in added_ids for item in every)
+    # A part of added members alone has their one Class.
+    levels = sorted({str(item.get("class_label") or "") for item in assigned or kept})
     proposal["assignments"] = kept
     proposal["split_from"] = {
         "parent_analysis_unit_id": parent_unit_id,
@@ -8830,11 +8841,19 @@ def _part_class_proposal(
         "acquisition_mode": mode,
         "assignments_kept": len(kept),
         "assignments_in_parent": len(every),
+        **({"added_members_kept": len(kept) - len(assigned)} if added_ids else {}),
         "note": "The parent's accepted proposal, restricted to this part's samples. No sample was regrouped.",
     }
     warnings = list(proposal.get("warnings") or [])
+    if added_ids:
+        # The parent's count of its added members becomes the part's.
+        outside = str((proposal.get("curated_from") or {}).get("class_label") or "")
+        warnings = [item for item in warnings
+                    if item != added_members_warning(len(every) - assigned_in_parent, outside)]
+        if len(kept) > len(assigned):
+            warnings.append(added_members_warning(len(kept) - len(assigned), outside))
     warnings.append(
-        f"This run holds {len(kept)} of the {len(every)} samples the proposal assigned: analysis unit "
+        f"This run holds {len(assigned)} of the {assigned_in_parent} samples the proposal assigned: analysis unit "
         f"{parent_unit_id} was split by raw-header "
         + ("acquisition mode" if label == mode else "acquisition mode, ion-mobility regime and polarity")
         + f" and this is its {label} part. The rationale describes the whole unit."
@@ -9096,8 +9115,11 @@ def _split_unit_locked(manifest_path: Path) -> dict[str, Any]:
         Path(data_root) if data_root else None,
         stands_for,
     )
+    from .curated_selection import added_member_rows
     from .repository_metadata import metadata_workspace
 
+    parent_rows = list(parent_project.get("sample_metadata") or [])
+    added_ids = {str(parent_rows[index].get("sample_id") or "") for index in added_member_rows(parent_rows)}
     now = datetime.now(timezone.utc).isoformat()
     written = []
     for part in plan["parts"]:
@@ -9140,6 +9162,7 @@ def _split_unit_locked(manifest_path: Path) -> dict[str, Any]:
             plan["analysis_unit_id"],
             part["acquisition_mode"],
             label,
+            added_ids,
         )
         if proposal:
             project["class_proposal"] = proposal
