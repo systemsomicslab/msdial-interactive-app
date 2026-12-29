@@ -256,7 +256,8 @@ files apart: two polarities that paths state by tokens (`POS/S1.raw` and
 `NEG/S1.raw` are two acquisitions, and a unit of both polarities is split by
 them later), and two sample rows (rows naming `S1.raw` and `S1.mzML` each keep
 their own; an unattributed member of that stem is left out on record as
-`stem_of_several_sample_rows`). A path that states no polarity is one sample's
+`stem_of_several_sample_rows`). One row that names both (`S1.raw; S1.mzML`) is
+one sample, and the rule chooses between them (0.5.91). A path that states no polarity is one sample's
 with a path that states the unit's own (`POS/S1.raw` and `S1.raw` in a positive
 unit). One row's files are one sample's whatever their stems: a file of the stem
 of the name the row gives, in any encoding, and one a prefix or a leading

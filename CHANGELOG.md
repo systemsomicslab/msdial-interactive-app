@@ -4,6 +4,17 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.91] - Unreleased
+
+### Fixed
+- A sample row that names one file in two encodings (`Pos_X.raw; Pos_X.mzML`) runs one of them, by the one encoding rule:
+  the vendor file first, and the mzML where the vendor file cannot be read. The lease took each name for a row of its
+  own, so it kept both files, and the analysis CSV then refused the unit (`sample_row_with_two_inputs`), after its
+  download. ST002512's positive unit, whose archive holds 105 runs as `.raw` and as `.mzML`, failed this way. The mzML
+  files are recorded as unused (`lower_in_encoding_order`) in `encoding_choices`.
+- Two rows that name two encodings of one stem stay two samples, also where one of them names both. A row that names two
+  different files is refused as before.
+
 ## [0.5.90] - Unreleased
 
 ### Fixed

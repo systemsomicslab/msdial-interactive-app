@@ -2006,6 +2006,38 @@ class TheOneEncodingRule(_Workspace):
         self.assertEqual([("S7.mzML", "lower_in_encoding_order")], self.choice(manifest, "S7.raw"))
         self.assertEqual("Sample7", self.csv_row(manifest, "S7.raw")["sample_id"])
 
+    def test_a_row_that_names_its_file_in_two_encodings_runs_the_vendor_file(self) -> None:
+        # ST002512's positive unit: each row's cell names both polarities' .raw and .mzML. The rule took the two names
+        # for two rows, both files ran, and the analysis CSV refused the row (sample_row_with_two_inputs).
+        manifest = self.unit(
+            ["Pos_S7.raw", "Pos_S7.mzML", "Neg_S7.raw", "Neg_S7.mzML"],
+            [("Sample7", "Neg_S7.raw; Pos_S7.raw; Neg_S7.mzML; Pos_S7.mzML")],
+            contents={"Pos_S7.mzML": mzml(dda_spectra(6)), "Neg_S7.mzML": mzml(dda_spectra(6))},
+            ion_mode="Positive",
+        )
+
+        self.assertEqual(sorted([*self.TRIO, "Pos_S7.raw"]), self.names(manifest))
+        self.assertEqual([("Pos_S7.mzML", "lower_in_encoding_order")], self.choice(manifest, "Pos_S7.raw"))
+        self.assertEqual("Sample7", self.csv_row(manifest, "Pos_S7.raw")["sample_id"])
+
+    def test_a_row_that_names_two_encodings_runs_the_mzml_where_only_it_can_be_read(self) -> None:
+        calls: list[list[str]] = []
+        manifest = self.unit(["S7.raw", "S7.mzML"], [("Sample7", "S7.raw; S7.mzML")],
+                             contents={"S7.mzML": mzml(dda_spectra(6))},
+                             header_reader=self.headers({"S7.raw": "raw_header_unreadable"}, calls))
+
+        self.assertEqual([("S7.raw", "raw_header_unreadable")], self.choice(manifest, "S7.mzML"))
+        self.assertEqual("Sample7", self.csv_row(manifest, "S7.mzML")["sample_id"])
+
+    def test_another_row_that_names_one_of_the_encodings_keeps_the_files_apart(self) -> None:
+        # Sample8 names S7.mzML too: whose file it is is not stated, whatever the order of Sample7's names.
+        for cell in ("S7.raw; S7.mzML", "S7.mzML; S7.raw"):
+            with self.subTest(cell=cell):
+                project, _payloads = _st001264(["S7.raw", "S7.mzML"], [("Sample7", cell), ("Sample8", "S7.mzML")])
+                paths = [str(self.root / "raw" / "data" / name) for name in ("S7.raw", "S7.mzML")]
+                groups = repository_reanalysis._encoding_groups(paths, self.root / "raw" / "data", project, {})
+                self.assertEqual([1, 1], [len(group.paths) for group in groups["groups"]])
+
     def test_a_declared_unit_runs_its_declared_file_and_keeps_an_undeclared_twin_out(self) -> None:
         # The declaration names the sample's file, and a member it does not name stays out on record (2026-10-08,
         # second round, answer 3): the rule has nothing to choose there. The undecodable declared mzML is excluded.

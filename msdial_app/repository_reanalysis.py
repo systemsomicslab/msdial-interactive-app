@@ -4843,27 +4843,37 @@ def _encoding_groups(
     # The rows by the stem of the file they name (encoding_preference.stem): a file of that stem in any encoding is
     # that row's sample's (clause 4), as the analysis CSV pairs it.
     row_stems: dict[str, set[str]] = {}
-    for raw in (
-        name.casefold() for sample in project.sample_metadata or [] for name in unit_raw_file_names(sample, project)
-    ):
-        if not raw:
-            continue
-        named.setdefault(raw, set()).add(raw)
-        alias = archives.container_alias(raw)
-        if alias:
-            named.setdefault(alias.casefold(), set()).add(raw)
-        if not PurePosixPath(raw).suffix:
-            stemmed.setdefault(raw, set()).add(raw)
-        row_stems.setdefault(encoding_preference.stem(raw), set()).add(raw)
+    # A row that names one file in several encodings (ST002512's "Pos_X.raw; Pos_X.mzML") is one row: each of those
+    # names stands for all of them, so the files are one sample's and the rule chooses between them.
+    row_name: dict[str, str] = {}
+    for sample in project.sample_metadata or []:
+        raws = [name.casefold() for name in unit_raw_file_names(sample, project) if name]
+        encodings_of: dict[str, set[str]] = {}
+        for raw in raws:
+            encodings_of.setdefault(encoding_preference.stem(raw), set()).add(raw)
+        for raw in raws:
+            stem = encoding_preference.stem(raw)
+            row = "; ".join(sorted(encodings_of[stem]))
+            if row != raw:
+                row_name.setdefault(raw, row)
+            named.setdefault(raw, set()).add(row)
+            alias = archives.container_alias(raw)
+            if alias:
+                named.setdefault(alias.casefold(), set()).add(row)
+            if not PurePosixPath(raw).suffix:
+                stemmed.setdefault(raw, set()).add(row)
+            row_stems.setdefault(stem, set()).add(row)
 
     def rows_of(item: str) -> tuple[str, ...]:
-        """The sample rows (by the file name they give) that pair with a candidate by its own name."""
+        """The sample rows (by the file name they give, or the names, for several encodings) that pair with a
+        candidate by its own name."""
         pairing = prefixed_members.get(_file_key(item))
         if pairing and pairing.get("paired_by") == SAMPLE_ID_MEMBER_STEM_PAIRING and pairing.get("sample_id"):
             # A pairing by the row's sample id is that row's, whatever file name other rows share with it (R6).
             return ("sample_id:" + str(pairing["sample_id"]).casefold(),)
         if pairing:
-            return (str(pairing["declared_raw_file"]).casefold(),)
+            declared = str(pairing["declared_raw_file"]).casefold()
+            return (row_name.get(declared, declared),)
         base = Path(item).name.casefold()
         return tuple(sorted({*named.get(base, ()), *stemmed.get(PurePosixPath(base).stem, ())}))
 
