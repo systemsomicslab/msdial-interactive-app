@@ -78,6 +78,9 @@ CURATED_SELECTION_SELECTION_MISMATCH = "curated_selection_selection_mismatch"
 # parent_unit_id (the triage's unit)} with ion_mode equal to unit_technical.ion_mode (0.5.70), or whose optional
 # partner_unit_id is neither null nor another Catalog unit's id (0.5.71).
 CURATED_SELECTION_POLARITY_SPLIT_INVALID = "curated_selection_polarity_split_invalid"
+# At the lease, once the archives are unpacked: a kept member has another size or CRC32 than the approved listing gives
+# it (kept_member_content, 0.5.88). Final as well: the same triage and deposit give the same refusal.
+CURATED_SELECTION_CONTENT_MISMATCH = "curated_selection_content_mismatch"
 # After the preflight: the raw headers say otherwise than the triage. A hold for a person, never a rerun.
 TRIAGE_HEADER_DISAGREEMENT = "triage_header_disagreement"
 # After every sibling's preflight (cross_unit_attribution).
@@ -102,6 +105,7 @@ CURATED_SELECTION_REFUSALS = frozenset(
         CURATED_SELECTION_CLASS_CONTRAST_LOST,
         CURATED_SELECTION_SELECTION_MISMATCH,
         CURATED_SELECTION_POLARITY_SPLIT_INVALID,
+        CURATED_SELECTION_CONTENT_MISMATCH,
     }
 )
 CROSS_UNIT_REFUSALS = frozenset(
@@ -283,9 +287,10 @@ ARCHIVE_LISTING_COLUMNS = ("archive", "path", "size", "crc32")
 def parse_archive_listing(data: bytes, listing: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     """An archive listing TSV (columns archive, path, size, crc32; others ignored) as selection_canonical reads it:
     {case-folded member path: {archive, crc32, size}}. The first row of a path wins; the row another archive has for
-    that path is kept beside it, in its other_archives by that archive's case-folded name. ``listing`` is extended in
-    place when given (a record binding one listing per archive). Raises ValueError for a size that is not a whole
-    number."""
+    that path is kept beside it, in its other_archives by that archive's case-folded name. A row whose archive and path
+    a later one repeats with another size or CRC32 (two archives of one file name) has contents_differ, which no hash
+    reads. ``listing`` is extended in place when given (a record binding one listing per archive). Raises ValueError for
+    a size that is not a whole number."""
     found: dict[str, dict[str, Any]] = listing if listing is not None else {}
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), delimiter="\t")
     for record in reader:
@@ -301,9 +306,13 @@ def parse_archive_listing(data: bytes, listing: dict[str, dict[str, Any]] | None
             "size": int(size) if size else None,
         }
         first = found.setdefault(member.casefold(), row)
-        archive = str(row["archive"] or "").casefold()
-        if archive and archive != str(first["archive"] or "").casefold():
-            first.setdefault("other_archives", {}).setdefault(archive, row)
+        archive, same = str(row["archive"] or "").casefold(), first
+        if archive != str(first["archive"] or "").casefold():
+            same = first.setdefault("other_archives", {}).setdefault(archive, row) if archive else row
+        crcs = [str(one["crc32"] or "").upper().zfill(8) for one in (same, row)]
+        if (same["crc32"] and row["crc32"] and crcs[0] != crcs[1]) or (
+                None not in (same["size"], row["size"]) and same["size"] != row["size"]):
+            same["contents_differ"] = True
     return found
 
 
@@ -1111,7 +1120,9 @@ def apply_curated_selection(
 
     ``listing`` is the archive listing the decision record binds (read_decision_record), from which
     ``selection_sha256`` takes crc32 and size. Where an approved campaign manifest names a selection_sha256 for the
-    unit, it must equal this one (CURATED_SELECTION_SELECTION_MISMATCH).
+    unit, it must equal this one (CURATED_SELECTION_SELECTION_MISMATCH). Where a listing is bound, each kept item
+    carries what it gives as ``listed``, which the lease holds the unpacked member to, or why it gives nothing to
+    compare (``not_compared_because``; kept_member_content).
 
     Returns {key, samples (the kept rows, in triage order of row_index), analysis_inputs (one per kept row, by member
     path), ion_mode, acquisition_mode, class_proposal (cut), provenance}.
@@ -1466,6 +1477,14 @@ def apply_curated_selection(
                 **({"rationale": item["rationale"]} if item.get("rationale") else {}),
             }
         )
+    from .kept_member_content import approved_contents
+
+    if listing or (record or {}).get("archive_listings"):
+        admitted_items = [*rows_kept, *added_admitted]
+        for item, held_to in zip(admitted_items, approved_contents(
+            listing or {}, [(item["member_path"], item["archive"]) for item in admitted_items]
+        )):
+            item.update(held_to)
     admitted_keys = {_member_key(item["member_path"]) for item in added_admitted}
     kept_ids = {str(sample.get("sample_id") or "").strip() for sample in kept_samples}
     if kept:

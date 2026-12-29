@@ -42,6 +42,7 @@ from .archive_placement import (
     relocate,
 )
 from .curated_selection import CURATED_SELECTION_MEMBER_UNRESOLVED, CuratedSelectionError
+from .kept_member_content import check_kept_members
 from .diagnostic_paths import (
     INTERMEDIATES_DIRECTORY,
     extended_path,
@@ -2132,6 +2133,9 @@ def create_download_lease(
                 # found it already there (merge.already_present_files).
                 extracted_from.setdefault(key, item)
                 extracted_members.setdefault(key, {**member, "extraction": len(archive_extractions) - 1})
+        # Each member a curated selection keeps has the size and CRC32 its listing was approved with, or the unit stops
+        # here, before the store's files are linked into it.
+        kept_member_content = check_kept_members(project, downloads, archive_extractions, waiting_beat)
         stages.finish(
             "extract",
             archives=len(archive_extractions),
@@ -2141,6 +2145,7 @@ def create_download_lease(
                 for record in archive_extractions
             ),
             **(store_lease.extraction_counts() if store_lease is not None else {}),
+            **({"kept_member_content": kept_member_content} if kept_member_content else {}),
         )
         if store_lease is None:
             stages.not_used(
@@ -3040,9 +3045,12 @@ def _record_download_failure(
         # The download store's: the paths two of its objects, or an object and a file already there, wanted.
         record["download_failure"]["materialization_collisions"] = error.collisions[:20]
     if isinstance(error, CuratedSelectionError):
-        # Refused at the lease (_StoreLease.own_folders): final for the triage as it is, as a refusal before download.
+        # Refused at the lease (_StoreLease.own_folders, check_kept_members): final for the triage as it is, as a refusal
+        # before download. refusal names the members, with their approved and found contents where those differ.
         record["download_failure"]["reason_code"] = error.code
         record["download_failure"]["retryable"] = False
+        if error.detail:
+            record["download_failure"]["refusal"] = dict(error.detail)
     if isinstance(error, DeclaredInputsUnsupportedError):
         # No other download of the same objects holds anything else: an exclusion, never a retry.
         record["download_failure"]["retryable"] = False
