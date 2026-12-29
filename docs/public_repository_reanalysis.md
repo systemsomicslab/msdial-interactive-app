@@ -644,8 +644,15 @@ of a triage's other children. Beside kept rows:
 - an added member takes the run's one Class where the proposal has one (`All` for
   an abstention). Where the proposal has a contrast it takes `Unattributed`, as
   any file no Catalog row names, so it is on no side. The kept rows keep their
-  Class, and the check that no side was lost reads them alone;
-- its sample id is its file's stem, or its path where a Catalog row has that id;
+  Class, and the check that no side was lost reads them alone. A unit without a
+  proposal reads its default Class hierarchy from the kept rows alone, and a split
+  part counts the Class levels of its kept rows alone;
+- its sample id is its file's stem, or its path where a Catalog row has that id.
+  The folders of such a path do not type it;
+- where the headers give no order, the kept rows have the orders they have without
+  it, declared or read from their names, and it follows the highest;
+- it may not be a kept row's own member, nor be added twice
+  (`curated_selection_member_unresolved`, before the download);
 - `attribution_coverage` counts it as `added_member_rows`, never as a declared
   row.
 

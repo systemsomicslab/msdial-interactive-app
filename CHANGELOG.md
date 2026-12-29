@@ -14,7 +14,15 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
   and one sample row after the kept rows, typed by its role, as in a selection that keeps no row (0.5.70).
 - Such a member takes the run's one Class where the approved proposal has one (`All` for an abstention). Where the
   proposal has a contrast it takes `Unattributed`, the Class of any file no Catalog row names, so it is on no side. The
-  Class of the declared samples does not change, and a contrast that lost a side on them is refused as before.
+  Class of the declared samples does not change, and a contrast that lost a side on them is refused as before. A unit
+  without a proposal reads its default Class hierarchy and its target omics from the kept rows alone.
+- Where the headers give no analytical order, the kept rows have the orders they have without such members, declared or
+  read from their names, and the members follow. Read together, a pool's name can hide the sequence the samples' names
+  give, and two files can get one order, which refuses the run at its start.
+- An acquisition split counts the Class levels of a part's kept rows alone, so a part with one side of the contrast and a
+  pooled QC still says that it carries no contrast. `split_from.added_members_kept` counts the part's added members.
+- A triage that adds a kept row's own member, or one member twice, is refused before the download
+  (`curated_selection_member_unresolved`).
 - A run the triage calls `mixed` is declared DDA where every file it keeps is DDA or MS1 by its own
   `acquisition_mode`, at least one of them DDA. It kept the Catalog's keyword before, and where that is AIF or DIA the
   preflight left out every MS1-only sample (`ms1_only_in_declared_dia_unit`). Any other mixed run keeps the Catalog's

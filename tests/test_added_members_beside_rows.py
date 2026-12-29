@@ -9,11 +9,15 @@ pooled runs that carry the MS/MS, and the blanks, are archive members no Catalog
   coverage of the declared rows does not count them.
 - The triage called the run "mixed", which gave no acquisition, so the unit kept the Catalog's keyword AIF and its
   MS1-only files were left out. Such a run, every kept file DDA or MS1 with at least one DDA, is declared DDA.
+
+What an added member must not change is held here too: the declared samples' order and Class (with a proposal or without
+one), what a split part says of its contrast, and which sample a file is.
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import unittest
 from pathlib import Path
 
@@ -25,7 +29,11 @@ from msdial_app.repository_analysis_rows import (
     ATTRIBUTION_COVERAGE_BELOW_MINIMUM,
     attribution_coverage,
     build_repository_analysis_rows,
+    order_rows,
 )
+from msdial_app.repository_metadata import metadata_workspace, project_class_hierarchy
+from msdial_app.repository_reanalysis import read_manifest, split_unit_by_acquisition
+from msdial_app.workflow import analytical_order_issues
 
 import test_same_name_in_several_archives as two
 from test_curated_added_only_and_polarity_split import _abstention, _Case, _item, _triage
@@ -52,14 +60,18 @@ def _classes(project: dict) -> dict[str, str]:
 class _Beside(_Case):
     def unit(self, *, added: dict[str, str] | list[dict] = ROLES, keep=(0, 1, 2, 3), rows=ROWS, proposal="abstention",
              acquisition: str = "DDA", catalog: str = "DDA", modes: dict[str, str] | None = None, children=None,
-             ion: str = "positive", child_key: str = "") -> dict:
-        """The project of a triage that keeps ``keep`` of ``rows`` and adds ``added`` ({member: role}, or items)."""
+             ion: str = "positive", child_key: str = "", attributes: dict[str, list[str]] | None = None) -> dict:
+        """The project of a triage that keeps ``keep`` of ``rows`` and adds ``added`` ({member: role}, or items).
+        ``attributes`` are the Catalog rows' own, one value a row."""
         if proposal == "abstention":
             proposal = _abstention(UNIT, [Path(name).stem for name in rows])
         members = added if isinstance(added, list) else [_item(name, "positive", role) for name, role in added.items()]
         self.archive = _zip({name: MZML for name in [*rows, *(item["member_path"] for item in members)]})
         handoff, path, _sha = self.handoff(UNIT, "Positive", list(rows), self.archive, class_proposal=proposal)
         handoff["technical_settings"]["acquisition_mode"] = catalog
+        if attributes is not None:
+            for index, row in enumerate(handoff["sample_metadata"]):
+                row["attributes"] = {name: values[index] for name, values in attributes.items()}
         path = self.write(f"handoffs/{UNIT}.json", handoff)
         triage = _triage(cs.sha256_file(path), UNIT, list(rows), list(keep), ion=ion, row_ion="positive", added=members)
         triage["unit_technical"]["acquisition_mode"] = acquisition
@@ -233,6 +245,125 @@ class TheirClassIsNeverASideOfTheContrast(_Beside):
         self.assertFalse(self.unit(proposal=None)["class_proposal"])
 
 
+class WithoutAProposalTheDeclaredSamplesKeepTheirClass(_Beside):
+    """The default hierarchy is read from the unit's own rows: what the added rows hold is no field to group by."""
+
+    def classes(self, hierarchy: list[str] | None = None, **options) -> tuple[list[str], dict[str, str]]:
+        workspace = metadata_workspace(self.unit(proposal=None, **options))
+        chosen = workspace["hierarchy"] if hierarchy is None else hierarchy
+        return workspace["hierarchy"], {row["sample_id"]: row["class_id"]
+                                        for row in project_class_hierarchy(workspace, chosen)["rows"]}
+
+    def test_the_hierarchy_and_the_classes_are_those_of_the_rows_alone(self) -> None:
+        treatment = {"Treatment": ["a", "a", "b", "b"]}
+        alone, without = self.classes(added={}, attributes=treatment)
+        hierarchy, classes = self.classes(added={POOL: "qc", BLANK: "blank"}, attributes=treatment)
+
+        self.assertEqual((["Treatment"], ["Treatment"]), (alone, hierarchy))
+        self.assertEqual({"S1": "a", "S2": "a", "S3": "b", "S4": "b"}, without)
+        self.assertEqual({**without, "Pool_1": "Unattributed", "Solvent_1": "Unattributed"}, classes)
+
+    def test_a_field_of_one_sample_a_level_is_still_no_hierarchy(self) -> None:
+        hierarchy, classes = self.classes(added={POOL: "qc"}, attributes={"Treatment": ["w", "x", "y", "z"]})
+        self.assertEqual([], hierarchy)
+        self.assertEqual({"Sample"}, set(classes.values()))
+        self.assertEqual(5, len(classes))
+
+    def test_a_chosen_hierarchy_does_not_put_them_with_the_samples_that_miss_a_value(self) -> None:
+        _default, classes = self.classes(["Treatment"], added={POOL: "qc"},
+                                         attributes={"Treatment": ["a", "", "Unattributed", "b"]})
+        self.assertEqual({"S1": "a", "S2": "NA", "S3": "Unattributed", "S4": "b",
+                          "Pool_1": "Unattributed-added-member"}, classes)
+
+    def test_their_folder_names_no_omics(self) -> None:
+        workspace = metadata_workspace(self.unit(proposal=None, added={"lipidomics/Pool_1.mzML": "qc"}))
+        self.assertEqual("Metabolomics", workspace["target_omics"])
+
+
+class TheRowsKeepTheirOrderAndTheAddedMembersFollow(_Beside):
+    """Where the headers give no order. Two files of one order would be refused when the run starts
+    (analytical_order_issues), after the download."""
+
+    def orders(self, **options) -> tuple[dict[str, int], dict]:
+        manifest = self.lease(self.unit(**options), self.archive)
+        built = build_repository_analysis_rows(manifest)
+        self.assertEqual([], built["failures"])
+        record = order_rows(manifest, built)
+        self.assertEqual([], analytical_order_issues(built["rows"], True))
+        return {row["sample_id"]: row["analytical_order"] for row in built["rows"]}, record
+
+    def test_they_follow_the_orders_the_rows_declare(self) -> None:
+        for declared in (["5", "6", "7", "8"], ["2", "4", "6", "8"]):
+            with self.subTest(declared):
+                orders, record = self.orders(added={POOL: "qc", BLANK: "blank"},
+                                             attributes={"Injection order": declared})
+                self.assertEqual({**dict(zip(["S1", "S2", "S3", "S4"], map(int, declared))),
+                                  "Pool_1": 9, "Solvent_1": 10}, orders)
+                # The added members' order is declared by nobody, so the run-order criterion is withheld.
+                self.assertEqual((4, "listing"), (record["declared_files"], record["order_source"]))
+
+    def test_they_follow_the_whole_run_where_the_rows_declare_batches(self) -> None:
+        orders, _record = self.orders(added={POOL: "qc"}, attributes={
+            "Injection order": ["1", "2", "11", "12"], "Batch number": ["1", "1", "2", "2"]})
+        self.assertEqual({"S1": 1, "S2": 2, "S3": 11, "S4": 12, "Pool_1": 13}, orders)
+
+    def test_a_file_name_a_row_already_has_leaves_the_rows_their_orders(self) -> None:
+        orders, _record = self.orders(added={"qc/S1.mzML": "qc"})
+        self.assertEqual({"S1": 1, "S2": 2, "S3": 3, "S4": 4, "qc/S1": 5}, orders)
+
+    def test_two_added_files_of_one_name(self) -> None:
+        orders, _record = self.orders(added={"p1/Pool.mzML": "qc", "p2/Pool.mzML": "qc"})
+        self.assertEqual({"S1": 1, "S2": 2, "S3": 3, "S4": 4, "p1/Pool": 5, "p2/Pool": 6}, orders)
+
+    def test_an_added_name_does_not_hide_the_sequence_the_rows_names_give(self) -> None:
+        rows = ["data/Lipid_Pos_1.mzML", "data/Lipid_Pos_2.mzML", "data/Lipid_Pos_10.mzML"]
+        orders, record = self.orders(rows=rows, keep=(0, 1, 2), added={
+            "data/Lipid_Pos_Pool1.mzML": "qc", "data/Lipid_Pos_Pool2.mzML": "qc"})
+        self.assertEqual({"Lipid_Pos_1": 1, "Lipid_Pos_2": 2, "Lipid_Pos_10": 3,
+                          "Lipid_Pos_Pool1": 4, "Lipid_Pos_Pool2": 5}, orders)
+        self.assertEqual("embedded", record["order_source"])
+        self.assertEqual(5, len(record["files"]))
+
+    def test_the_headers_start_times_order_them_all(self) -> None:
+        manifest = self.headers(self.lease(self.unit(added={POOL: "qc"}), self.archive),
+                                {name: "DDA" for name in [*ROWS, POOL]})
+        times = {"S1": 5, "S2": 1, "S3": 4, "S4": 3, "Pool_1": 2}
+        for item in manifest["raw_metadata_preflight"]["summary"]["per_file"]:
+            item["acquisition_start_time"] = f"2020-01-01T0{times[Path(item['file']).stem]}:00:00Z"
+        built = build_repository_analysis_rows(manifest)
+        self.assertEqual("raw_header_acquisition_start_time", order_rows(manifest, built)["order_source"])
+        self.assertEqual(times, {row["sample_id"]: row["analytical_order"] for row in built["rows"]})
+
+    def test_added_members_left_alone_are_numbered_by_name(self) -> None:
+        # The lease keeps every declared row's input out; the pools are then the run's own files.
+        manifest = self.lease(self.unit(added={"ms2/Mix_2.mzML": "qc", "ms2/Mix_10.mzML": "sample",
+                                               "ms2/Mix_1.mzML": "sample"}), self.archive)
+        out = [item for item in manifest["input_candidates"] if Path(item).stem.startswith("S")]
+        manifest["excluded_input_candidates"] = [{"path": item, "reason": "undecodable"} for item in out]
+        manifest["input_candidates"] = [item for item in manifest["input_candidates"] if item not in out]
+        built = build_repository_analysis_rows(manifest)
+        record = order_rows(manifest, built)
+        self.assertEqual({"Mix_1": 1, "Mix_2": 2, "Mix_10": 3},
+                         {row["sample_id"]: row["analytical_order"] for row in built["rows"]})
+        self.assertEqual("embedded", record["order_source"])
+
+
+class TheirRoleTypesThemNotTheirFolder(_Beside):
+    def test_a_sample_id_that_is_a_path_is_not_read_for_the_type(self) -> None:
+        # S4's file name is taken by the dropped row S4, and S1's by the kept one, so each has its path as its id.
+        manifest = self.lease(self.unit(keep=(0, 1, 2), added={
+            "QC/S4.mzML": "sample", "QC/S9.mzML": "sample", "blank/S1.mzML": "qc", "QC/S2.mzML": "blank",
+            "blank/S3.mzML": "other",
+        }), self.archive)
+
+        expected = {"S1": "Sample", "S2": "Sample", "S3": "Sample", "QC/S4": "Sample", "S9": "Sample",
+                    "blank/S1": "QC", "QC/S2": "Blank", "blank/S3": "Sample"}
+        built = build_repository_analysis_rows(manifest)
+        self.assertEqual(expected, {row["sample_id"]: row["file_type"] for row in built["rows"]})
+        self.assertEqual(expected, {item["sample_id"]: item["file_type"]
+                                    for item in manifest["attribution_coverage"]["inputs"]})
+
+
 class AMemberOfARowsNameIsNotThatRow(_Beside):
     def test_a_member_in_another_folder(self) -> None:
         project = self.unit(added={"qc/S1.mzML": "qc"},
@@ -256,6 +387,18 @@ class AMemberOfARowsNameIsNotThatRow(_Beside):
         project = self.unit(keep=(0, 1, 2), added={"qc/S4.mzML": "sample"},
                             proposal=_contrast(["A", "A", "B", "B"], kind="two_group", groups=["A", "B"]))
         self.assertEqual({"S1": "A", "S2": "A", "S3": "B", "qc/S4": "Unattributed"}, _classes(project))
+
+    def test_a_rows_own_member_or_one_member_twice_refuses_the_unit_before_the_download(self) -> None:
+        for added in ([_item(ROWS[0], "positive", "qc")], [_item("DATA/s1.mzML", "positive", "qc")],
+                      [_item(POOL, "positive", "qc"), _item(POOL, "positive", "sample")]):
+            with self.subTest([item["member_path"] for item in added]):
+                with self.assertRaises(cs.CuratedSelectionError) as caught:
+                    self.unit(added=added)
+                self.assertEqual(cs.CURATED_SELECTION_MEMBER_UNRESOLVED, caught.exception.code)
+                self.assertIn("one file is one sample", str(caught.exception))
+        # A row the triage drops leaves its file free to be added.
+        self.assertEqual([*ROWS[1:], ROWS[0]], [item["path"] for item in
+                                                self.unit(keep=(1, 2, 3), added={ROWS[0]: "qc"})["analysis_inputs"]])
 
 
 class AMemberOfARowsPathInAnotherArchive(two._Case):
@@ -372,6 +515,45 @@ class ASplitPartSaysWhatItHolds(_Beside):
                 self.assertEqual(held, block["admitted_from"])
                 self.assertEqual(2, block["rows_kept_count"] + block["added_members_admitted_count"])
                 self.assertEqual({"ion_mode": "Positive", "acquisition_mode": "DIA"}, block["applied_technical"])
+
+    def parts(self, dia: set[str], proposal, **options) -> dict[str, dict]:
+        """{acquisition: the part's Class proposal} of the unit split by headers that read ``dia`` as DIA."""
+        manifest = self.headers(self.lease(self.unit(proposal=proposal, **options), self.archive),
+                                {name: "DIA" if name in dia else "DDA" for name in [*ROWS, POOL, BLANK]})
+        manifest["raw_metadata_preflight"]["status"] = "mixed"
+        manifest["raw_metadata_preflight"]["summary"]["coverage"]["complete"] = True
+        path = Path(manifest["manifest_path"])
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored.update(raw_metadata_preflight=manifest["raw_metadata_preflight"], status="raw_metadata_mixed")
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        split = split_unit_by_acquisition(path, confirmed=True)
+        self.assertEqual([], split.get("blockers") or [])
+        return {part["acquisition_mode"]: read_manifest(Path(part["workspace"]) / "provenance" / "run-manifest.json")[
+            "project"]["class_proposal"] for part in split["parts"]}
+
+    def test_a_part_with_one_side_of_the_contrast_and_a_pool_carries_no_contrast(self) -> None:
+        contrast = _contrast(["A", "A", "B", "B"], kind="two_group", groups=["A", "B"])
+        parts = self.parts({ROWS[2], ROWS[3], POOL}, contrast, added={POOL: "qc", BLANK: "blank"})
+
+        for mode, side in (("DIA", "B"), ("DDA", "A")):
+            with self.subTest(mode):
+                text = " ".join(parts[mode]["warnings"])
+                self.assertIn(f"this part holds 1 Class level(s) ({side}), so it carries no contrast.", text)
+                self.assertIn("This run holds 2 of the 4 samples the proposal assigned", text)
+                self.assertIn("This run also holds 1 archive member(s)", text)
+                self.assertNotIn("This run also holds 2 archive member(s)", text)
+                self.assertEqual((3, 6, 1), tuple(parts[mode]["split_from"][name] for name in (
+                    "assignments_kept", "assignments_in_parent", "added_members_kept")))
+
+    def test_a_part_of_both_sides_keeps_its_contrast_and_one_of_pools_has_none(self) -> None:
+        contrast = _contrast(["A", "A", "B", "B"], kind="two_group", groups=["A", "B"])
+        parts = self.parts({POOL}, contrast, added={POOL: "qc"})
+
+        self.assertNotIn("carries no contrast", " ".join(parts["DDA"]["warnings"]))
+        self.assertNotIn("This run also holds", " ".join(parts["DDA"]["warnings"]))
+        self.assertIn("holds 1 Class level(s) (Unattributed), so it carries no contrast.",
+                      " ".join(parts["DIA"]["warnings"]))
+        self.assertIn("This run holds 0 of the 4 samples", " ".join(parts["DIA"]["warnings"]))
 
 
 if __name__ == "__main__":  # pragma: no cover
