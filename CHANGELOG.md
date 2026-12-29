@@ -4,6 +4,41 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.90] - Unreleased
+
+### Fixed
+- The archive members a triage adds (`added_members`: pooled QCs, blanks, separate MS/MS runs no Catalog row names) now
+  run beside the kept Catalog rows. Since 0.5.69 they were counted in the approved plan and recorded as
+  `added_members_not_admitted`, but never read, so finished runs lack their QCs and blanks, and a unit whose samples are
+  MS1-only and whose MS/MS is in the added pools was excluded (`acquisition_out_of_scope:FullScan`). Each is one input
+  and one sample row after the kept rows, typed by its role, as in a selection that keeps no row (0.5.70).
+- Such a member takes the run's one Class where the approved proposal has one (`All` for an abstention). Where the
+  proposal has a contrast it takes `Unattributed`, the Class of any file no Catalog row names, so it is on no side. The
+  Class of the declared samples does not change, and a contrast that lost a side on them is refused as before. A unit
+  without a proposal reads its default Class hierarchy and its target omics from the kept rows alone.
+- Where the headers give no analytical order, the kept rows have the orders they have without such members, declared or
+  read from their names, and the members follow. Read together, a pool's name can hide the sequence the samples' names
+  give, and two files can get one order, which refuses the run at its start.
+- An acquisition split counts the Class levels of a part's kept rows alone, so a part with one side of the contrast and a
+  pooled QC still says that it carries no contrast. `split_from.added_members_kept` counts the part's added members.
+- A triage that adds a kept row's own member, or one member twice, is refused before the download
+  (`curated_selection_member_unresolved`).
+- A run the triage calls `mixed` is declared DDA where every file it keeps is DDA or MS1 by its own
+  `acquisition_mode`, at least one of them DDA. It kept the Catalog's keyword before, and where that is AIF or DIA the
+  preflight left out every MS1-only sample (`ms1_only_in_declared_dia_unit`). Any other mixed run keeps the Catalog's
+  declaration, and that rule stays for units declared AIF or DIA.
+
+### Changed
+- `curated_selection.admitted_from` has a third value, `rows_and_added_members`. `added_members_not_admitted` now holds
+  only the members of a triage's other children.
+- `attribution_coverage` counts added members beside kept rows as `added_member_rows`, never as declared rows, and
+  their names do not change how the names of the declared rows are read.
+- A DDA taken from the files of a mixed run is recorded: `applied_technical.acquisition_mode_from_files` counts them,
+  `declared_acquisition_source` is `curated_selection_files`, and each file is compared with its header by its own
+  value, so a file the triage has wrong holds the unit (`triage_header_disagreement`).
+- `selection_sha256` is the same as before, since it always counted the added members. A unit that ran on 0.5.89 or
+  earlier and is run again reads more files; `admitted_from` and `applied_by` tell the two apart.
+
 ## [0.5.89] - Unreleased
 
 ### Changed

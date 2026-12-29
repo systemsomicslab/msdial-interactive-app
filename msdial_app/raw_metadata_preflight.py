@@ -1128,8 +1128,10 @@ MS1_ONLY_HEADER_CONTRADICTS_DDA = "ms1_only_header_contradicts_dda"
 #   the assay's text (the first of MRM, SRM, SIM, AIF, DIA, DDA it finds), or normalize._normalize_acquisition
 #   over a sample attribute every row shares. It is no structured repository field;
 # - split_part: the mode a split wrote for its part (split_from.acquisition_mode), from its parent's headers;
+# - curated_selection_files: DDA for a run the unit's triage calls "mixed" and whose every kept file it gives as DDA or
+#   MS1 (0.5.90; applied_technical.acquisition_mode_from_files counts them), whatever the Catalog's keyword is;
 # - unattributed: anything else; the record does not say where the mode came from.
-DECLARATION_SOURCES = ("catalog_keyword_inference", "split_part", "unattributed")
+DECLARATION_SOURCES = ("catalog_keyword_inference", "split_part", "curated_selection_files", "unattributed")
 # A split part declares the mode the split wrote for it, from its parent's headers. What its parent's repository
 # record declared is recorded beside it (split_from.parent_declared_acquisition_mode, from 0.5.29; read from the
 # parent manifest for a part split before that), and a part whose parent was declared DIA, AIF or SWATH keeps
@@ -1365,6 +1367,12 @@ def declaration_source(manifest: Mapping[str, Any], declared: Mapping[str, Any])
     split = manifest.get("split_from")
     if isinstance(split, Mapping) and str(split.get("acquisition_mode") or "").strip().casefold() == mode:
         return "split_part"
+    from .curated_selection import ACQUISITION_FROM_FILES, TRIAGE_FILES_DECLARATION, curated_block
+
+    applied = (curated_block(manifest) or {}).get("applied_technical")
+    if (isinstance(applied, Mapping) and applied.get(ACQUISITION_FROM_FILES)
+            and str(applied.get("acquisition_mode") or "").strip().casefold() == mode):
+        return TRIAGE_FILES_DECLARATION
     project = manifest.get("project")
     metadata = project.get("repository_metadata") if isinstance(project, Mapping) else None
     handoff = metadata.get("catalog_handoff") if isinstance(metadata, Mapping) else None

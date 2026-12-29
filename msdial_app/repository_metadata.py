@@ -28,9 +28,15 @@ ANALYSIS_FIELDS = [
 
 
 def metadata_workspace(project: dict[str, Any]) -> dict[str, Any]:
+    from .curated_selection import added_member_rows
+
     rows = normalize_sample_rows(project.get("sample_metadata", []))
     fields = describe_fields(rows)
-    hierarchy = default_class_hierarchy(fields, len(rows))
+    # The default hierarchy and the target omics are the unit's own rows' to say: the archive members a curated
+    # selection adds beside them (0.5.90) change neither the counts nor the fields they are read from.
+    added = added_member_rows(rows)
+    declared = [row for index, row in enumerate(rows) if index not in added] if added else rows
+    hierarchy = default_class_hierarchy(describe_fields(declared) if added else fields, len(declared))
     workspace = {
         "schema": SCHEMA,
         "repository": str(project.get("repository", "")),
@@ -47,7 +53,7 @@ def metadata_workspace(project: dict[str, Any]) -> dict[str, Any]:
         "separation": str(project.get("separation", "Unknown")),
         "acquisition_mode": str(project.get("acquisition_mode", "Unknown")),
         "ion_mode": str(project.get("ion_mode", "Unknown")),
-        "target_omics": _infer_target_omics(project, rows),
+        "target_omics": _infer_target_omics(project, declared),
         "fields": fields,
         "rows": rows,
         "hierarchy": hierarchy,
@@ -230,7 +236,8 @@ def apply_class_proposal(workspace: dict[str, Any], proposal: dict[str, Any]) ->
                 # Present when the unit was split by acquisition mode and this run holds only part of
                 # the samples the proposal was made for.
                 **({"split_from": dict(proposal["split_from"])} if proposal.get("split_from") else {}),
-                # Present when the run is held to a curated selection (0.5.69) and holds only its kept rows' samples.
+                # Present when the run is held to a curated selection (0.5.69) and holds only its kept rows' samples and
+                # the archive members it adds.
                 **({"curated_from": dict(proposal["curated_from"])} if proposal.get("curated_from") else {}),
             },
             "projected_at": datetime.now(timezone.utc).isoformat(),
@@ -261,6 +268,16 @@ def project_class_hierarchy(
             for field_name in selected
         ]
         row["class_id"] = separator.join(tokens) if tokens else "Sample"
+    from .curated_selection import added_member_rows, class_outside
+
+    # An archive member a curated selection adds beside the unit's rows has none of their fields: it takes their one
+    # Class, or stands outside their Classes, and never joins the samples whose value is missing.
+    added = added_member_rows(rows)
+    if added:
+        classes = {row["class_id"] for index, row in enumerate(rows) if index not in added}
+        label = next(iter(classes)) if len(classes) == 1 else class_token(class_outside(classes))
+        for index in added:
+            rows[index]["class_id"] = label
     result.update(
         {
             "schema": SCHEMA,

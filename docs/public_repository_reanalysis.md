@@ -600,8 +600,9 @@ unit's handoff; a Both unit also names its single-polarity child
    row count, one polarity, a member for every kept row, and, under a campaign
    approval, that the approval names its manifest and the manifest carries this
    triage's sha256 for the unit, its decision record's, and its `selection_sha256`;
-2. cuts the sample rows to the kept rows and declares one input per kept row by
-   its archive member path, so the lease of the whole archive admits only those.
+2. cuts the sample rows to the kept rows, adds one for each archive member the
+   triage adds (below), and declares one input per sample row by its archive
+   member path, so the lease of the whole archive admits only those.
    A kept member that has another size or CRC32 in the download than the listing
    it was approved with refuses the unit (`curated_selection_content_mismatch`,
    0.5.88; docs/archive_placement.md), and so does the `.wiff.scan` or another
@@ -630,12 +631,39 @@ with the Catalog unit id.
 A batch plan names both children of a Both unit with a list under its Catalog
 unit id in `curated_selection_paths`.
 
-A triage that keeps no Catalog row but keeps `added_members` (0.5.70: pooled DDA
-runs beside MS1-only sample rows, as in ST004700-ST004811) runs on those members:
-one input and one sample row each, typed QC, Blank or Sample by its `role`, all in
-the run's one Class (`All` for an abstention). Beside kept rows, added members
-are still recorded and not admitted. A triage keeping neither is refused
-(`curated_selection_empty`).
+A triage's `added_members` (pooled QCs, blanks, separate MS/MS runs: archive
+members no Catalog row names) run too: one input and one sample row each, after
+the kept rows, typed QC, Blank or Sample by its `role` (any other role by its
+name). `admitted_from` says where the inputs come from: `rows`,
+`rows_and_added_members`, or `added_members_only` for a triage that keeps no
+Catalog row (0.5.70: pooled DDA runs beside MS1-only sample rows, as in
+ST004700-ST004811). From 0.5.69 to 0.5.89 members beside kept rows were recorded
+(`added_members_not_admitted`) and not read; that list now holds only the members
+of a triage's other children. Beside kept rows:
+
+- an added member takes the run's one Class where the proposal has one (`All` for
+  an abstention). Where the proposal has a contrast it takes `Unattributed`, as
+  any file no Catalog row names, so it is on no side. The kept rows keep their
+  Class, and the check that no side was lost reads them alone. A unit without a
+  proposal reads its default Class hierarchy from the kept rows alone, and a split
+  part counts the Class levels of its kept rows alone;
+- its sample id is its file's stem, or its path where a Catalog row has that id.
+  The folders of such a path do not type it;
+- where the headers give no order, the kept rows have the orders they have without
+  it, declared or read from their names, and it follows the highest;
+- it may not be a kept row's own member, nor be added twice
+  (`curated_selection_member_unresolved`, before the download);
+- `attribution_coverage` counts it as `added_member_rows`, never as a declared
+  row.
+
+A triage keeping neither rows nor members is refused (`curated_selection_empty`).
+
+A run whose triage says `mixed` is declared DDA (0.5.90) where every file it keeps
+is DDA or MS1 by its own `acquisition_mode` and at least one is DDA: the MS1-only
+samples then join the DDA run (`ms1_only_files_folded`), whatever keyword the
+Catalog declares. `applied_technical.acquisition_mode_from_files` counts the
+files, and each is compared with its header by its own value. Any other mixed run
+keeps the Catalog's declaration.
 
 A unit whose files were each acquired with polarity switching is analysed twice
 (0.5.70): two triage files over the same files, each with
@@ -927,10 +955,11 @@ runs as that, whatever the unit declares and whatever confidence the extractor
 gave: that confidence is a constant per branch of its classifier, and a
 declaration is the Catalog's keyword match over the assay's text. Each
 declaration a header overrode is listed in `declared_vs_header` with its
-`declaration_source` (`catalog_keyword_inference`, `split_part` or
-`unattributed`; the record's `declared_acquisition_source`); an override is
-reported only for a file that reaches the run, and one excluded afterwards is
-listed with `decided: excluded` and its `excluded_reason`. A file whose header
+`declaration_source` (`catalog_keyword_inference`, `split_part`,
+`curated_selection_files` or `unattributed`; the record's
+`declared_acquisition_source`); an override is reported only for a file that
+reaches the run, and one excluded afterwards is listed with
+`decided: excluded` and its `excluded_reason`. A file whose header
 gives Unknown is excluded as `acquisition_unresolved`, declared unit or not, and
 one whose header gives PRM, SRM, MRM or SIM as out of scope. A unit left with only
 Unknown-header and MS1-only files is skipped as `acquisition_unresolved`, not

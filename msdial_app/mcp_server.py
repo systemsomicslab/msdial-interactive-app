@@ -972,9 +972,9 @@ def _project_from_analysis_unit_handoff(
     download, as it always did.
 
     ``curated_selection`` (0.5.69) is _curated_selection_context's: a triage file the unit is held to. Its kept rows
-    replace the handoff's sample rows, one analysis input per kept row is declared by its archive member path, the
-    triage's polarity and acquisition replace the Catalog's, and repository_metadata.curated_selection records it
-    (msdial_app.curated_selection). A triage that does not hold raises CuratedSelectionError here, before download.
+    and added members replace the handoff's sample rows, one analysis input for each is declared by its archive member
+    path, the triage's polarity and acquisition replace the Catalog's, and repository_metadata.curated_selection
+    records it (msdial_app.curated_selection). A triage that does not hold raises CuratedSelectionError here, before download.
     Without it nothing changes.
     """
     from .repository_reanalysis import requires_msdial_conversion
@@ -1115,7 +1115,7 @@ def _project_from_analysis_unit_handoff(
         "untargeted": untargeted,
         # The rows, not the distinct ids, where the Catalog counted no input: replicate rows share an id, and
         # each is an injection (MetaboLights MTBLS291 lists 40 mzML in the rows of 8 samples). A curated selection's
-        # count is its kept rows'.
+        # count is its kept rows' and added members'.
         "sample_count": (
             len(samples)
             if curated is not None
@@ -1202,7 +1202,8 @@ def _project_from_analysis_unit_handoff(
         typed.evidence.append(
             f"Inputs fixed by the curated selection {record['triage_sha256']} ({record['standing']}): "
             f"{record['rows_kept_count']} of the Catalog unit's {catalog_row_count} rows kept"
-            + (f" and {record['added_members_admitted_count']} archive member(s) no row names admitted in their place"
+            + (f" and {record['added_members_admitted_count']} archive member(s) no row names admitted "
+               + ("beside them" if record["rows_kept_count"] else "in their place")
                if record.get("added_members_admitted_count") else "")
             + ", "
             f"{record['rows_dropped_count']} dropped with reasons; decided by "
@@ -1929,9 +1930,9 @@ def msdial_repository_reanalysis_plan(
     changes no limit and starts nothing.
 
     ``curated_selection_path`` (0.5.69) holds the handoff's unit to a triage file (msdial-unit-triage.v1 or v2): its
-    kept rows only, declared by archive member path. ``curated_selection_child_key`` names the single-polarity child
-    of a Both unit (the unit is then <unit_id>-<child_key>). ``decision_record_path`` names the triage's decision
-    record (msdial-llm-decision-record.v1); without it ``<triage file stem>.record.json`` beside the triage is read
+    kept rows and added members only, declared by archive member path. ``curated_selection_child_key`` names the
+    single-polarity child of a Both unit (the unit is then <unit_id>-<child_key>). ``decision_record_path`` names the
+    triage's decision record (msdial-llm-decision-record.v1); without it ``<triage file stem>.record.json`` beside the triage is read
     where it exists. The record's archive listing(s) (inputs[] role archive_listing, relative to the record, sha256
     checked) give crc32 and size to selection_sha256 (msdial-selection-canonical.v1, doc #59 section 3.1).
     ``original_handoff_sha256`` is the triaged handoff's sha256 (the triage's catalog_handoff_sha256) where the
@@ -2066,7 +2067,7 @@ def msdial_download_repository_raw(
     ``curated_selection_path`` and its companions (``curated_selection_child_key``, ``decision_record_path``,
     ``original_handoff_sha256``, ``original_handoff_path``, ``curated_selection_validator``) hold the unit to a triage
     file, as msdial_repository_reanalysis_plan describes; the unit's manifest then carries
-    project.repository_metadata.curated_selection, and its lease admits the kept rows' members only.
+    project.repository_metadata.curated_selection, and its lease admits the members the triage keeps only.
     ``workspace_unit_key`` puts the unit in <workspace_root>/<repository>/<accession>/<workspace_unit_key> instead
     of its analysis unit id's folder (msdial_repository_reanalysis_plan).
 
