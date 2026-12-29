@@ -1,12 +1,14 @@
 """Added members run beside the kept Catalog rows (0.5.90), with synthetic accessions, archives and names only.
 
-The shape of Metabolomics Workbench ST001059: the samples are MS1-only files the Catalog lists, and the
+Two defects of one shape (Metabolomics Workbench ST001059): the samples are MS1-only files the Catalog lists, and the
 pooled runs that carry the MS/MS, and the blanks, are archive members no Catalog row names.
 
 - The triage kept those members and the approved plan counted them, but beside kept rows they were recorded and never
   read. Each is now one input and one sample row of its own after the kept rows, typed by its role, in the abstention's
   or the single Class, or in a Class that is no side of the contrast. The declared samples keep their Class, and the
   coverage of the declared rows does not count them.
+- The triage called the run "mixed", which gave no acquisition, so the unit kept the Catalog's keyword AIF and its
+  MS1-only files were left out. Such a run, every kept file DDA or MS1 with at least one DDA, is declared DDA.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from pathlib import Path
 
 from msdial_app import curated_selection as cs
 from msdial_app import repository_reanalysis
+from msdial_app.raw_metadata_preflight import MS1_ONLY_IN_DECLARED_DIA_UNIT, decide_disposition
 from msdial_app.repository_analysis_rows import (
     ATTRIBUTION_ADMITTED_ANOTHER_UNITS_INPUTS,
     ATTRIBUTION_COVERAGE_BELOW_MINIMUM,
@@ -66,6 +69,25 @@ class _Beside(_Case):
             triage["children"] = children
         self.triage, self.handed, self.handed_path = triage, handoff, path
         return self.project(triage, handoff, path, child_key=child_key)[0]
+
+    def headers(self, manifest: dict, modes: dict[str, str]) -> dict:
+        """Made-up header records: DDA with MS1 and MS2, or FullScan with MS1 alone."""
+        per_file = []
+        for item in manifest["input_candidates"]:
+            mode = next(mode for member, mode in modes.items() if Path(member).name == Path(item).name)
+            levels = [1] if mode == "FullScan" else [1, 2]
+            per_file.append({"file": item, "outcome": "ok", "acquisition_mode": mode, "polarity": "Positive",
+                             "ms_levels": levels, "has_ms1": True, "has_ms2": 2 in levels, "has_ion_mobility": False,
+                             "format": "mzML", "separation": "LC"})
+        project = manifest["project"]
+        manifest["raw_metadata_preflight"] = {
+            "declared": {"separation": "LC-MS", "ion_mode": project["ion_mode"],
+                         "acquisition_mode": project["acquisition_mode"], "untargeted": True},
+            "extractor": {"sha256": "ab" * 32, "pinned": True},
+            "summary": {"acquisition_mode": "Mixed", "ion_mode": "Positive", "per_file": per_file,
+                        "coverage": {"inspected": len(per_file)}},
+        }
+        return manifest
 
 
 class AddedMembersRunBesideTheKeptRows(_Beside):
@@ -256,9 +278,88 @@ class AMemberOfARowsPathInAnotherArchive(two._Case):
         )
 
 
+class AMixedRunOfDdaAndMs1FilesIsDda(_Beside):
+    """The Catalog declares AIF, by a keyword; the triage says "mixed" and gives each file DDA or MS1."""
+
+    MODES = {**{name: "MS1" for name in ROWS}, POOL: "DDA", BLANK: "MS1"}
+    HEADERS = {**{name: "FullScan" for name in ROWS}, POOL: "DDA", BLANK: "FullScan"}
+    CHILD = [{"child_key": "pos_DDA", "ion_mode": "positive", "acquisition_mode": "mixed",
+              "member_paths": [*ROWS, POOL, BLANK]}]
+
+    def mixed(self, **options) -> dict:
+        return self.unit(**{"added": {POOL: "qc", BLANK: "blank"}, "catalog": "AIF", "modes": self.MODES,
+                            "children": self.CHILD, "child_key": "pos_DDA", "ion": "both", **options})
+
+    def test_the_run_is_declared_dda_and_its_ms1_only_files_are_folded_into_it(self) -> None:
+        project = self.mixed()
+        self.assertEqual("DDA", project["acquisition_mode"])
+        self.assertEqual("AIF", project["repository_metadata"]["catalog_handoff"]["technical_settings"]["acquisition_mode"])
+        record = project["repository_metadata"]["curated_selection"]
+        self.assertEqual({"ion_mode": "positive", "acquisition_mode": "DDA",
+                          "acquisition_mode_from_files": {"DDA": 1, "MS1": 5}}, record["applied_technical"])
+        self.assertEqual({"MS1"}, {row["acquisition_mode"] for row in record["rows_kept"]})
+        self.assertEqual({POOL: "DDA", BLANK: "MS1"},
+                         {row["member_path"]: row["acquisition_mode"] for row in record["added_members_admitted"]})
+
+        disposition = decide_disposition(self.headers(self.lease(project, self.archive), self.HEADERS))
+
+        self.assertEqual("run", disposition["disposition"], disposition)
+        self.assertEqual([], disposition["excluded_inputs"])
+        self.assertEqual(6, len(disposition["assignments"]))
+        self.assertEqual({"DDA"}, {item["console_acquisition_type"] for item in disposition["assignments"].values()})
+        self.assertIn("ms1_only_files_folded", disposition["warnings"])
+        self.assertEqual("curated_selection_files", disposition["declared_acquisition_source"])
+        self.assertEqual("agree", disposition["curated_selection_reconciliation"]["verdict"])
+        self.assertEqual(6, disposition["curated_selection_reconciliation"]["agree"])
+
+    def test_the_unit_itself_and_a_child_of_added_members_alone_are_read_so_too(self) -> None:
+        unsplit = self.mixed(children=None, child_key="", ion="positive", acquisition="mixed")
+        self.assertEqual("DDA", unsplit["acquisition_mode"])
+
+        members = {**{name: "sample" for name in ROWS[1:]}, POOL: "qc"}
+        child = [{**self.CHILD[0], "member_paths": list(members)}]
+        alone = self.mixed(rows=ROWS[:1], keep=(), added=members, children=child)
+        self.assertEqual("DDA", alone["acquisition_mode"])
+        self.assertEqual("added_members_only", alone["repository_metadata"]["curated_selection"]["admitted_from"])
+        disposition = decide_disposition(self.headers(self.lease(alone, self.archive), self.HEADERS))
+        self.assertEqual(("run", 4), (disposition["disposition"], len(disposition["assignments"])), disposition)
+
+    def test_a_header_with_ms2_still_decides_its_file_and_holds_the_unit_against_the_triage(self) -> None:
+        manifest = self.headers(self.lease(self.mixed(), self.archive), {**self.HEADERS, ROWS[0]: "DDA"})
+        disposition = decide_disposition(manifest)
+        self.assertEqual((True, ["triage_header_disagreement"]), (disposition["hold"], disposition["reasons"]))
+        self.assertEqual([ROWS[0]], [item["member_path"] for item in
+                                     disposition["curated_selection_reconciliation"]["files"]
+                                     if item["result"] == "disagree"])
+
+    def test_a_mixed_run_with_any_other_file_stays_as_the_catalog_declares_it(self) -> None:
+        for name, mode in ((ROWS[0], "AIF"), (POOL, "DIA"), (BLANK, "unknown"), (POOL, "MS1")):
+            with self.subTest(f"{name} {mode}"):
+                project = self.mixed(modes={**self.MODES, name: mode})
+                self.assertEqual("AIF", project["acquisition_mode"])
+                record = project["repository_metadata"]["curated_selection"]
+                self.assertEqual({"ion_mode": "positive", "acquisition_mode": "mixed"}, record["applied_technical"])
+                self.assertEqual({"mixed"}, {row["acquisition_mode"] for row in
+                                             [*record["rows_kept"], *record["added_members_admitted"]]})
+
+        manifest = self.headers(self.lease(self.mixed(modes={**self.MODES, ROWS[0]: "AIF"}), self.archive), self.HEADERS)
+        disposition = decide_disposition(manifest)
+        self.assertEqual({MS1_ONLY_IN_DECLARED_DIA_UNIT: 5},
+                         {reason: sum(item["reason"] == reason for item in disposition["excluded_inputs"])
+                          for reason in {item["reason"] for item in disposition["excluded_inputs"]}})
+        self.assertEqual("catalog_keyword_inference", disposition["declared_acquisition_source"])
+
+    def test_a_run_of_one_stated_acquisition_is_not_touched(self) -> None:
+        project = self.mixed(children=[{**self.CHILD[0], "acquisition_mode": "AIF"}])
+        self.assertEqual("AIF", project["acquisition_mode"])
+        self.assertNotIn("acquisition_mode_from_files",
+                         project["repository_metadata"]["curated_selection"]["applied_technical"])
+
+
 class ASplitPartSaysWhatItHolds(_Beside):
     def test_a_part_of_added_members_alone_and_its_own_acquisition(self) -> None:
-        project = self.unit(added={POOL: "qc", BLANK: "blank"})
+        project = self.unit(added={POOL: "qc", BLANK: "blank"}, acquisition="mixed",
+                            modes={**{name: "MS1" for name in ROWS}, BLANK: "MS1"})
         parent = self.lease(project, self.archive)
         for names, held in ((["Pool_1.mzML", "Solvent_1.mzML"], "added_members_only"), (["S1.mzML", "S2.mzML"], "rows"),
                             (["S1.mzML", "Pool_1.mzML"], "rows_and_added_members")):

@@ -144,6 +144,10 @@ _ROLE_FILE_TYPE = {"qc": "QC", "blank": "Blank", "sample": "Sample"}
 ADMITTED_ROWS = "rows"
 ADMITTED_ADDED_ONLY = "added_members_only"
 ADMITTED_ROWS_AND_ADDED = "rows_and_added_members"
+# The declared acquisition of a run the triage calls "mixed" whose every kept file it gives as DDA or MS1 (0.5.90):
+# where declaration_source says it came from, and the key of applied_technical that counts those files.
+TRIAGE_FILES_DECLARATION = "curated_selection_files"
+ACQUISITION_FROM_FILES = "acquisition_mode_from_files"
 
 
 class CuratedSelectionError(ValueError):
@@ -948,6 +952,18 @@ def added_member_rows(rows: Iterable[Any]) -> set[int]:
     return added if len(added) < len(rows) else set()
 
 
+def _dda_run_files(acquisition: str, items: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """{acquisition: kept files} of a run the triage calls "mixed" that is a DDA run: every kept file is DDA or MS1 by
+    its own acquisition_mode, at least one DDA (MS1-only samples beside the pooled runs that carry the MS/MS). {} for
+    any other run: one of a single acquisition, or a mixed one with a DIA, AIF or unstated file."""
+    counts: dict[str, int] = {}
+    for item in items:
+        mode = str(item.get("acquisition_mode") or "").strip().upper()
+        counts[mode] = counts.get(mode, 0) + 1
+    mixed = str(acquisition or "").strip().casefold() == "mixed"
+    return dict(sorted(counts.items())) if mixed and "DDA" in counts and set(counts) <= {"DDA", "MS1"} else {}
+
+
 def _added_sample_ids(members: list[str], archives: list[str], taken: Iterable[str] = ()) -> list[str]:
     """A sample id for each added member: its stem, or its path less the suffix where two members share a stem, with
     its archive's name before that where two archives hold the path. An id in ``taken`` (the Catalog rows', kept or not)
@@ -1432,6 +1448,18 @@ def apply_curated_selection(
         )
 
     acquisition = str((child or {}).get("acquisition_mode") or technical.get("acquisition_mode") or "")
+    # A MIXED RUN OF DDA AND MS1 FILES IS A DDA RUN (0.5.90). Without this the unit kept the Catalog's keyword, and
+    # where that is AIF or DIA the preflight left out every MS1-only file the triage kept
+    # (ms1_only_in_declared_dia_unit). The run's declaration then rests on what the triage says of each file, so each
+    # file's own value is recorded, and its header is compared with that.
+    dda_run_files = _dda_run_files(acquisition, [*kept, *added])
+    if dda_run_files:
+        acquisition = "DDA"
+
+    def acquisition_of(item: Mapping[str, Any]) -> str:
+        stated = None if dda_run_files else (child or {}).get("acquisition_mode")
+        return str(stated or item.get("acquisition_mode") or "")
+
     kept_samples: list[dict[str, Any]] = []
     analysis_inputs: list[dict[str, Any]] = []
     rows_kept: list[dict[str, Any]] = []
@@ -1462,7 +1490,7 @@ def apply_curated_selection(
                 "archive": str(row.get("archive") or ""),
                 "role": str(row.get("role") or ""),
                 "ion_mode": str((child or {}).get("ion_mode") or row.get("ion_mode") or ""),
-                "acquisition_mode": str((child or {}).get("acquisition_mode") or row.get("acquisition_mode") or ""),
+                "acquisition_mode": acquisition_of(row),
                 "chromatography": str(row.get("chromatography") or ""),
                 "basis": str(row.get("basis") or ""),
                 **({"confidence": row["confidence"]} if row.get("confidence") is not None else {}),
@@ -1551,7 +1579,7 @@ def apply_curated_selection(
                 "role": role,
                 "file_type": file_type or None,
                 "ion_mode": str((child or {}).get("ion_mode") or item.get("ion_mode") or ""),
-                "acquisition_mode": str((child or {}).get("acquisition_mode") or item.get("acquisition_mode") or ""),
+                "acquisition_mode": acquisition_of(item),
                 "chromatography": str(item.get("chromatography") or ""),
                 "basis": str(item.get("basis") or ""),
                 **({"confidence": item["confidence"]} if item.get("confidence") is not None else {}),
@@ -1598,7 +1626,8 @@ def apply_curated_selection(
         "decided_at": str(triage.get("decided_at") or ""),
         "purpose": triage.get("purpose"),
         "unit_technical": dict(technical),
-        "applied_technical": {"ion_mode": ion, "acquisition_mode": acquisition},
+        "applied_technical": {"ion_mode": ion, "acquisition_mode": acquisition,
+                              **({ACQUISITION_FROM_FILES: dda_run_files} if dda_run_files else {})},
         "validator": dict(validator) if validator else None,
         **approval,
         "selection_sha256": selection_hash,

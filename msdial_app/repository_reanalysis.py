@@ -8989,6 +8989,7 @@ def split_unit_by_acquisition(manifest_path: Path, confirmed: bool = False) -> d
 def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: dict[str, str]) -> None:
     """Keep a split child's admitted members and request, preserving the source triage/evidence hashes."""
     from .curated_selection import (
+        ACQUISITION_FROM_FILES,
         ADMITTED_ROWS_AND_ADDED,
         _admitted_by_member,
         admitted_from,
@@ -9029,8 +9030,11 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
         block["admitted_from"] = admitted_from(block["rows_kept"], block["added_members_admitted"])
     project = part_manifest["project"]
     block["analysis_unit_key"] = project["analysis_unit_id"]
+    # The part's acquisition is its headers', no longer what the triage says of the parent's files.
+    applied = {name: value for name, value in (block.get("applied_technical") or {}).items()
+               if name != ACQUISITION_FROM_FILES}
     block["applied_technical"] = {
-        **(block.get("applied_technical") or {}),
+        **applied,
         "acquisition_mode": project["acquisition_mode"],
         "ion_mode": project["ion_mode"],
     }
