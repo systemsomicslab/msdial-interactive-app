@@ -1024,8 +1024,9 @@ def attribution_coverage(
     ``manifest`` is the unit's manifest, or the lease's view of it at the attribute stage (project, input_candidates,
     input_lineage, excluded_input_candidates, input_directory, raw_directory, archive_extractions, encoding_choices).
     Returns the record the lease writes as manifest.attribution_coverage: status passed, refused or not_evaluated; the
-    reason code; the counts (sample_rows, rows_of_another_unit with why for each, inputs_of_another_units_rows (the
-    inputs paired with such a row), blank_rows, declared_rows,
+    reason code; the counts (sample_rows, added_member_rows where a curated selection adds members beside its kept rows
+    (0.5.90: inputs of the run, in none of the other counts), rows_of_another_unit with why for each,
+    inputs_of_another_units_rows (the inputs paired with such a row), blank_rows, declared_rows,
     admitted_rows, ratio, row_ratio, analysed_ratio, sample_rows_declared, sample_rows_admitted, sample_ratio);
     admitted_by, the rule that admitted each input, counted, and inputs, each input with its row and that rule; the
     declared rows left without an input; the joined cells refused; and warnings. See the notes above
@@ -1040,6 +1041,8 @@ def attribution_coverage(
         sample_raw_file_reading,
         unit_chromatography,
     )
+
+    from .curated_selection import added_member_rows
 
     project = manifest.get("project") or {}
     typed = project_from_dict(project)
@@ -1084,6 +1087,11 @@ def attribution_coverage(
         if item.get("sample_row_index") is not None
     }
     covered |= excluded_rows
+    # ADDED MEMBERS BESIDE KEPT ROWS ARE NOT DECLARED ROWS (0.5.90). A curated selection gives each a sample row, always
+    # with its input, so counted as declared they would lift the share of a unit that lacks its own samples. Their names
+    # do not decide how the unit's own rows are read either. Each is still read itself: a file that states another
+    # polarity by name is another unit's, whoever added it.
+    added = added_member_rows(samples)
     another_unit: list[dict[str, Any]] = []
     another_by_joined = 0
     blanks: list[int] = []
@@ -1095,7 +1103,9 @@ def attribution_coverage(
     joined_refused: list[dict[str, Any]] = []
     # A sample id's pos/neg token beside a control, ctrl, blank or QC token is a polarity only where the ids name
     # polarities elsewhere, as the names' readers read one (name_polarities).
-    ids_named = names_state_polarity(str(row.get("sample_id") or "") for row in samples)
+    ids_named = names_state_polarity(
+        str(row.get("sample_id") or "") for index, row in enumerate(samples) if index not in added
+    )
     # A row whose one name (or its attribute) states another chromatography is another unit's only where the unit's rows
     # state two by the same kind of statement (ST002330's RP unit lists HILIC-RN1-neg.mzXML beside C18-RN1-neg.mzXML),
     # or one that is not the unit's by HILIC or by an attribute (below); elsewhere "RP" may be a sample's code.
@@ -1110,6 +1120,8 @@ def attribution_coverage(
         "raw_file_states_another_chromatography": set(), ROW_ATTRIBUTE_STATES_ANOTHER_CHROMATOGRAPHY: set()
     }
     for index, row in enumerate(samples):
+        if index in added:
+            continue
         names = split_names(row)
         stated_by_name = name_chromatographies(names[0]) if len(names) == 1 else set()
         stated_by_attribute = attributes[index][1] if len(names) <= 1 else set()
@@ -1186,7 +1198,8 @@ def attribution_coverage(
             another_types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
             continue
         types[index] = _row_file_type(row, list(reading["names"]) or split_names(row))
-        (blanks if types[index] == "Blank" else declared).append(index)
+        if index not in added:
+            (blanks if types[index] == "Blank" else declared).append(index)
     admitted = [index for index in declared if index in covered]
     samples_declared = [index for index in declared if types[index] == "Sample"]
     samples_admitted = [index for index in samples_declared if index in covered]
@@ -1202,7 +1215,7 @@ def attribution_coverage(
     # with no row at all but an unattributed blank or QC member of a unit-scoped archive (counted nowhere, as above).
     another_reasons = {**reassigned_reasons,
                        **{int(item["sample_row_index"]): str(item["reason"]) for item in another_unit}}
-    own_rows = {*declared, *blanks}
+    own_rows = {*declared, *blanks, *added}
     input_root = str(manifest.get("input_directory") or "")
     inputs_named = rows_name_files_by_polarity(typed)
 
@@ -1280,7 +1293,8 @@ def attribution_coverage(
         if index not in covered
     ]
     record.update(
-        sample_rows=len(samples),
+        sample_rows=len(samples) - len(added),
+        **({"added_member_rows": len(added)} if added else {}),
         rows_of_another_unit=len(another_unit),
         rows_of_another_unit_listed=another_unit[:_COVERAGE_LISTED],
         inputs_of_another_units_rows=len(another_inputs),
@@ -1328,9 +1342,9 @@ def attribution_coverage(
             status="refused",
             reason=ATTRIBUTION_NO_ROWS_OF_THE_UNIT_POLARITY,
             message=(
-                f"None of the {len(samples)} sample rows of analysis unit {typed.analysis_unit_id} is a biological "
-                f"sample's of its own polarity ({polarity or 'unstated'}): {len(another_unit)} are another unit's "
-                f"({len(another_samples)} of them biological samples'), {len(blanks)} blanks and {len(declared)} QCs "
+                f"None of the {record['sample_rows']} sample rows of analysis unit {typed.analysis_unit_id} is a "
+                f"biological sample's of its own polarity ({polarity or 'unstated'}): {len(another_unit)} are another "
+                f"unit's ({len(another_samples)} of them biological samples'), {len(blanks)} blanks and {len(declared)} QCs "
                 f"or standards, and attribution admitted {len(undeclared_inputs)} of its {len(built['rows'])} inputs "
                 f"for no row of the unit's own ({ATTRIBUTION_NO_ROWS_OF_THE_UNIT_POLARITY}). Refusing to run the unit "
                 "on files its rows do not declare, or on its blanks and QCs without its samples; attribution_coverage "
@@ -1365,8 +1379,9 @@ def attribution_coverage(
                 reason=ATTRIBUTION_ADMITTED_NO_SAMPLE,
                 message=(
                     f"Every one of the {len(built['rows'])} inputs attribution admitted for analysis unit "
-                    f"{typed.analysis_unit_id} is a blank, and none of its {len(samples)} sample rows is an analytical "
-                    f"sample's ({ATTRIBUTION_ADMITTED_NO_SAMPLE}). Refusing to run the unit on its blanks alone."
+                    f"{typed.analysis_unit_id} is a blank, and none of its {record['sample_rows']} sample rows is an "
+                    f"analytical sample's ({ATTRIBUTION_ADMITTED_NO_SAMPLE}). Refusing to run the unit on its blanks "
+                    "alone."
                 ),
             )
             return record

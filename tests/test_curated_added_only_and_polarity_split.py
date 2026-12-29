@@ -3,7 +3,8 @@
 - A selection that keeps no Catalog row and keeps added members runs on those members (the shape of Metabolomics
   Workbench ST004700-ST004811, where every Catalog row is an MS1-only sample and only the pooled DDA runs carry
   MS/MS): one input and one sample row per member, typed by its role, in the run's one Class. A selection that keeps
-  neither is still refused (curated_selection_empty), and added members beside kept rows are still not admitted.
+  neither is still refused (curated_selection_empty). Added members beside kept rows (0.5.90) are the subject of
+  test_added_members_beside_rows.
 - A polarity_split child (the author's decision for units acquired with polarity switching: each file analysed once
   as Positive and once as Negative) is validated, keyed <unit_id>-pos / -neg, and a header of both polarities is the
   child's polarity at the preflight; a header of the other polarity alone is refused for that child, and without
@@ -207,15 +208,15 @@ class ASelectionOfAddedMembersOnly(_Case):
         error = self.refused(cs.CURATED_SELECTION_EMPTY, triage, handoff, path)
         self.assertIn("no archive member", str(error))
 
-    def test_added_members_beside_kept_rows_are_still_not_admitted(self) -> None:
+    def test_added_members_beside_kept_rows_are_admitted_after_them(self) -> None:
         triage, handoff, path = self.added_only(keep=(0, 1, 2))
 
         project, _workspace, _triage_path = self.project(triage, handoff, path)
 
-        self.assertEqual(ROWS, [item["path"] for item in project["analysis_inputs"]])
+        self.assertEqual([*ROWS, BLANK, POOL], [item["path"] for item in project["analysis_inputs"]])
         record = project["repository_metadata"]["curated_selection"]
-        self.assertEqual("rows", record["admitted_from"])
-        self.assertEqual([BLANK, POOL], sorted(item["member_path"] for item in record["added_members_not_admitted"]))
+        self.assertEqual("rows_and_added_members", record["admitted_from"])
+        self.assertEqual([], record["added_members_not_admitted"])
 
     def test_a_contrast_of_two_levels_keeps_no_side_on_added_members(self) -> None:
         proposal = _abstention("AN-SYN-POOL", [Path(name).stem for name in ROWS])

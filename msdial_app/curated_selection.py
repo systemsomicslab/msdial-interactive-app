@@ -28,12 +28,15 @@ it was made from, and of the selection itself in a canonical form (``selection_s
 from the released triage without any model. Nothing here calls a model.
 
 WHAT IT NEVER DOES. It never chooses a file. It never widens a selection: a row the triage does not keep is not an
-input, and a kept row whose archive member is unresolved refuses the unit rather than falling back to names. Archive
-members no Catalog row names (``added_members``: a pooled QC, a blank) are recorded and not admitted beside kept rows,
-since they have no sample row for the approved Class to assign. A selection that keeps no Catalog row and keeps added
-members (0.5.70: Metabolomics Workbench ST004700-ST004811, where only the pooled DDA runs carry MS/MS and every Catalog
-row is MS1-only) runs on those members alone: each is one input and one sample row of its own, typed by its role, in
-the run's one Class (``All`` for an abstention).
+input, and a kept row whose archive member is unresolved refuses the unit rather than falling back to names.
+
+ADDED MEMBERS. Archive members no Catalog row names (``added_members``: a pooled QC, a blank, a separate MS/MS run) are
+inputs of the run as the kept rows' members are, each with one sample row of its own, typed by its role. Beside kept
+rows (0.5.90) their sample rows follow the Catalog's, and each takes the run's one Class where the approved proposal has
+one (``All`` for an abstention), else a Class that is no side of the contrast (added_member_class): no Catalog row's
+Class changes, and no added member enters a contrast. From 0.5.69 to 0.5.89 they were recorded there and not admitted. A
+selection that keeps no Catalog row and keeps added members (0.5.70: Metabolomics Workbench ST004700-ST004811, where
+only the pooled DDA runs carry MS/MS and every Catalog row is MS1-only) runs on those members alone.
 
 POLARITY-SPLIT CHILDREN (0.5.70). A triage's optional ``polarity_split`` (polarity_split_of) makes the selection one of
 two runs over the same files, each file acquired with polarity switching: the author's decision is that MS-DIAL 5
@@ -136,6 +139,11 @@ _OPPOSITE_POLARITY = {"positive": "negative", "negative": "positive"}
 _POLARITY_SPLIT_SUFFIX = {"positive": "pos", "negative": "neg"}
 # An added member's role as the analysis CSV's file type, where it states one (the others are read by name).
 _ROLE_FILE_TYPE = {"qc": "QC", "blank": "Blank", "sample": "Sample"}
+# Where a selection's inputs come from (admitted_from): the kept Catalog rows' members, the added members of a selection
+# that keeps no row (0.5.70), or both (0.5.90).
+ADMITTED_ROWS = "rows"
+ADMITTED_ADDED_ONLY = "added_members_only"
+ADMITTED_ROWS_AND_ADDED = "rows_and_added_members"
 
 
 class CuratedSelectionError(ValueError):
@@ -906,8 +914,8 @@ def placed_member_key(row: Mapping[str, Any], placements: Iterable[Mapping[str, 
 def _admitted_by_member(
     block: Mapping[str, Any], placements: Iterable[Mapping[str, Any]] = ()
 ) -> dict[str, dict[str, Any]]:
-    """{member key: what the selection said of it} for every input it admitted: its kept rows, and the added members
-    a selection without kept rows runs on (added_members_admitted, row_index null).
+    """{member key: what the selection said of it} for every input it admitted: its kept rows, and its added members
+    (added_members_admitted, row_index null).
 
     With the unit's archive ``placements``, the key is where the lease put the member of the archive the row names
     (placed_member_key), so one path kept from two archives is two members.
@@ -920,9 +928,31 @@ def _admitted_by_member(
     }
 
 
-def _added_sample_ids(members: list[str], archives: list[str]) -> list[str]:
+def admitted_from(rows_kept: Iterable[Any], added_members: Iterable[Any]) -> str:
+    """Where a selection's inputs come from: ADMITTED_ROWS, ADMITTED_ADDED_ONLY or ADMITTED_ROWS_AND_ADDED."""
+    if not list(rows_kept):
+        return ADMITTED_ADDED_ONLY
+    return ADMITTED_ROWS_AND_ADDED if list(added_members) else ADMITTED_ROWS
+
+
+def added_member_rows(rows: Iterable[Any]) -> set[int]:
+    """The positions of the sample rows that are added members' beside Catalog rows (triage_added_member): inputs of the
+    run that the unit's own rows do not declare. Empty where every row is an added member's, since the run's samples are
+    then those."""
+    rows = list(rows)
+    added = {
+        index for index, row in enumerate(rows)
+        if isinstance(row, Mapping) and isinstance(row.get("values"), Mapping)
+        and row["values"].get("triage_added_member")
+    }
+    return added if len(added) < len(rows) else set()
+
+
+def _added_sample_ids(members: list[str], archives: list[str], taken: Iterable[str] = ()) -> list[str]:
     """A sample id for each added member: its stem, or its path less the suffix where two members share a stem, with
-    its archive's name before that where two archives hold the path."""
+    its archive's name before that where two archives hold the path. An id in ``taken`` (the Catalog rows', kept or not)
+    is passed over in the same order, so that an added member is never read as a Catalog row's sample."""
+    used = {str(item).strip().casefold() for item in taken}
     counts: dict[str, int] = {}
     held: dict[str, set[str]] = {}
     paths = [str(PurePosixPath(member).with_suffix("")) for member in members]
@@ -931,10 +961,10 @@ def _added_sample_ids(members: list[str], archives: list[str]) -> list[str]:
         counts[stem] = counts.get(stem, 0) + 1
         held.setdefault(path.casefold(), set()).add(archive.casefold())
     return [
-        PurePosixPath(member).stem if counts[PurePosixPath(member).stem.casefold()] == 1
-        else path if len(held[path.casefold()]) == 1
+        stem if counts[stem.casefold()] == 1 and stem.casefold() not in used
+        else path if len(held[path.casefold()]) == 1 and path.casefold() not in used
         else f"{archive}/{path}"
-        for member, path, archive in zip(members, paths, archives)
+        for stem, path, archive in zip([PurePosixPath(member).stem for member in members], paths, archives)
     ]
 
 
@@ -972,6 +1002,60 @@ def _refuse_ambiguous_archives(
             )
 
 
+def _assigned_labels(proposal: Mapping[str, Any]) -> list[str]:
+    return sorted({str(item.get("class_label") or "").strip() for item in proposal.get("assignments") or []
+                   if isinstance(item, dict)} - {""})
+
+
+def _run_class(proposal: Mapping[str, Any]) -> str:
+    """The one Class a proposal gives a whole run: an abstention's (``All``), or the only label it assigns. '' where it
+    assigns several labels, or none."""
+    contrast = proposal.get("contrast_definition") if isinstance(proposal.get("contrast_definition"), dict) else {}
+    if str(contrast.get("kind") or "") == "abstention":
+        return str(contrast.get("class_label") or "").strip() or "All"
+    labels = _assigned_labels(proposal)
+    return labels[0] if len(labels) == 1 else ""
+
+
+def added_member_class(proposal: Mapping[str, Any]) -> str:
+    """The Class an added member takes beside kept rows: the run's one Class (_run_class), else the Class of any file no
+    Catalog row names (UNATTRIBUTED_CLASS), which is no side of the contrast: where the proposal itself assigns or names
+    that label, another is made of it."""
+    from .raw_metadata_preflight import UNATTRIBUTED_CLASS
+    from .repository_metadata import class_token
+
+    label = _run_class(proposal)
+    if label:
+        return label
+    sides = {class_token(item).casefold() for item in [*_assigned_labels(proposal), *_contrast_groups(proposal)]}
+    label = UNATTRIBUTED_CLASS
+    while class_token(label).casefold() in sides:
+        label += " added member"
+    return label
+
+
+def with_added_members(
+    cut: dict[str, Any] | None, proposal: Mapping[str, Any] | None, sample_ids: list[str]
+) -> dict[str, Any] | None:
+    """The proposal cut to the kept rows (cut_class_proposal) with an assignment for each added member, saying so. The
+    kept rows' assignments, and whether the contrast kept its sides, are settled before any is added."""
+    if not cut or not cut.get("assignments") or not sample_ids:
+        return cut
+    label = added_member_class(proposal or {})
+    cut["assignments"] = [*cut["assignments"], *({"sample_id": item, "class_label": label} for item in sample_ids)]
+    cut["curated_from"].update(added_members_assigned=len(sample_ids), class_label=label)
+    cut["curated_from"]["note"] += (
+        " The archive members no Catalog row names (added_members) are no part of the proposal; each is in Class "
+        f"{label}."
+    )
+    cut["warnings"] = [
+        *(cut.get("warnings") or []),
+        f"This run also holds {len(sample_ids)} archive member(s) no Catalog row names, which the proposal did not "
+        f"assign: the curated selection adds them, each in Class {label}.",
+    ]
+    return cut
+
+
 def added_class_proposal(
     proposal: Mapping[str, Any] | None, sample_ids: list[str], key: str, triage_sha256: str
 ) -> dict[str, Any] | None:
@@ -983,14 +1067,10 @@ def added_class_proposal(
     from copy import deepcopy
 
     cut = deepcopy(dict(proposal))
-    contrast = cut.get("contrast_definition") if isinstance(cut.get("contrast_definition"), dict) else {}
     every = [item for item in cut.get("assignments") or [] if isinstance(item, dict)]
-    labels = sorted({str(item.get("class_label") or "").strip() for item in every} - {""})
-    if str(contrast.get("kind") or "") == "abstention":
-        label = str(contrast.get("class_label") or "").strip() or "All"
-    elif len(labels) == 1:
-        label = labels[0]
-    else:
+    label = _run_class(cut)
+    if not label:
+        labels = _assigned_labels(cut)
         raise CuratedSelectionError(
             CURATED_SELECTION_CLASS_CONTRAST_LOST,
             f"The curated selection of {key} keeps no Catalog row and runs on archive members no row names, so the "
@@ -1124,8 +1204,8 @@ def apply_curated_selection(
     carries what it gives as ``listed``, which the lease holds the unpacked member to, or why it gives nothing to
     compare (``not_compared_because``; kept_member_content).
 
-    Returns {key, samples (the kept rows, in triage order of row_index), analysis_inputs (one per kept row, by member
-    path), ion_mode, acquisition_mode, class_proposal (cut), provenance}.
+    Returns {key, samples (the kept rows, in triage order of row_index, then one row per added member), analysis_inputs
+    (one per sample row, by member path), ion_mode, acquisition_mode, class_proposal (cut), provenance}.
     """
     from . import __version__
 
@@ -1242,10 +1322,10 @@ def apply_curated_selection(
             ion_mode=ion,
         )
     kept = _kept_rows(triage, child)
-    # ADDED MEMBERS ONLY WHERE NO CATALOG ROW IS KEPT (0.5.70). Beside kept rows they stay recorded and not admitted, as
-    # in 0.5.69; a selection whose every Catalog row is excluded (MS1-only samples beside pooled DDA runs that carry the
-    # MS/MS) runs on them.
-    added = [] if kept else _kept_added_members(triage, child)
+    # THE ADDED MEMBERS RUN TOO (0.5.90): beside the kept rows, and alone where the triage keeps no row (0.5.70). The
+    # approved plan counts them, and they may hold all of the unit's MS/MS (ST001059: 31 MS1-only sample rows, 12 pooled
+    # DDA runs no row names). They stay behind the rows in every list, which readers index by the kept rows' order.
+    added = _kept_added_members(triage, child)
     if not kept and not added:
         raise CuratedSelectionError(
             CURATED_SELECTION_EMPTY, f"The curated selection of {key} keeps no Catalog row and no archive member."
@@ -1268,8 +1348,8 @@ def apply_curated_selection(
     if row_polarities - allowed or (split is None and row_polarities & {"both", "switching"}):
         raise CuratedSelectionError(
             CURATED_SELECTION_MIXED_POLARITY,
-            f"The kept {'rows' if kept else 'members'} of {key} state polarities {sorted(row_polarities)} in a {ion} "
-            "unit.",
+            f"The kept {' and '.join(name for name, some in (('rows', kept), ('members', added)) if some)} of {key} "
+            f"state polarities {sorted(row_polarities)} in a {ion} unit.",
             row_polarities=sorted(row_polarities),
         )
 
@@ -1420,8 +1500,8 @@ def apply_curated_selection(
                     }
                 )
     rows_dropped.sort(key=lambda item: item["row_index"])
-    # The added members a selection without kept rows runs on: one input and one sample row each, in member order (the
-    # analytical order is then the names' or the headers', as for any row that declares none), typed by role.
+    # The added members: one input and one sample row each, in member order (the analytical order is then the names' or
+    # the headers', as for any row that declares none), typed by role.
     added_admitted: list[dict[str, Any]] = []
     ordered = sorted(added, key=lambda item: _member_key(item.get("member_path")))
     members = [str(item["member_path"]).replace("\\", "/").strip("/") for item in ordered]
@@ -1430,7 +1510,8 @@ def apply_curated_selection(
         for name, value in dict(handoff.get("unit_attributes") or {}).items()
         if not any(token in str(name).casefold() for token in ("type", "class", "group", "sample"))
     }
-    sample_ids = _added_sample_ids(members, [str(item.get("archive") or "") for item in ordered])
+    sample_ids = _added_sample_ids(members, [str(item.get("archive") or "") for item in ordered],
+                                   [str(sample.get("sample_id") or "") for sample in samples] if kept else ())
     for item, member, sample_id in zip(ordered, members, sample_ids):
         role = str(item.get("role") or "").strip().casefold()
         file_type = _ROLE_FILE_TYPE.get(role, "")
@@ -1486,13 +1567,14 @@ def apply_curated_selection(
         )):
             item.update(held_to)
     admitted_keys = {_member_key(item["member_path"]) for item in added_admitted}
-    kept_ids = {str(sample.get("sample_id") or "").strip() for sample in kept_samples}
     if kept:
-        proposal = cut_class_proposal(handoff.get("class_proposal"), kept_ids, key, triage_sha256)
-    else:
-        proposal = added_class_proposal(
-            handoff.get("class_proposal"), [item["sample_id"] for item in added_admitted], key, triage_sha256
+        kept_ids = {row["sample_id"].strip() for row in rows_kept}
+        proposal = with_added_members(
+            cut_class_proposal(handoff.get("class_proposal"), kept_ids, key, triage_sha256),
+            handoff.get("class_proposal"), sample_ids,
         )
+    else:
+        proposal = added_class_proposal(handoff.get("class_proposal"), sample_ids, key, triage_sha256)
     declared_ion = str((handoff.get("technical_settings") or {}).get("ion_mode") or "")
     decided_by = triage.get("decided_by") if isinstance(triage.get("decided_by"), dict) else {}
     provenance: dict[str, Any] = {
@@ -1527,11 +1609,10 @@ def apply_curated_selection(
         "rows_dropped": rows_dropped,
         "rows_kept_count": len(rows_kept),
         "rows_dropped_count": len(rows_dropped),
-        # rows: the inputs are the kept Catalog rows' members; added_members_only: no Catalog row is kept, and the
-        # inputs are the triage's added members (0.5.70).
-        "admitted_from": "rows" if kept else "added_members_only",
+        "admitted_from": admitted_from(rows_kept, added_admitted),
         "added_members_admitted": added_admitted,
         "added_members_admitted_count": len(added_admitted),
+        # Those of the unit's other children, for a child.
         "added_members_not_admitted": [
             {
                 "member_path": str(item.get("member_path") or ""),

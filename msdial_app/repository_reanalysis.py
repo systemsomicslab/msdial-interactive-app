@@ -8988,7 +8988,14 @@ def split_unit_by_acquisition(manifest_path: Path, confirmed: bool = False) -> d
 
 def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: dict[str, str]) -> None:
     """Keep a split child's admitted members and request, preserving the source triage/evidence hashes."""
-    from .curated_selection import _admitted_by_member, curated_block, member_for, placed_member_key
+    from .curated_selection import (
+        ADMITTED_ROWS_AND_ADDED,
+        _admitted_by_member,
+        admitted_from,
+        curated_block,
+        member_for,
+        placed_member_key,
+    )
     from .person_acquisition import REQUEST_FIELD, relative_key, request_for_members
     from .raw_metadata_preflight import aif_input_key
 
@@ -9018,6 +9025,8 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
         block[field] = [row for row in block.get(field) or [] if isinstance(row, dict) and row.get("member_path")
                         and placed_member_key(row, placements) in members]
         block[field + "_count"] = len(block[field])
+    if block.get("admitted_from") == ADMITTED_ROWS_AND_ADDED and chosen:
+        block["admitted_from"] = admitted_from(block["rows_kept"], block["added_members_admitted"])
     project = part_manifest["project"]
     block["analysis_unit_key"] = project["analysis_unit_id"]
     block["applied_technical"] = {
@@ -12757,9 +12766,15 @@ def _cells_state_polarity(cells: tuple[str, ...]) -> bool:
 
 
 def rows_name_files_by_polarity(project: RepositoryProject) -> bool:
-    """Whether the unit's rows name their files by polarity (names_state_polarity over every name of every cell)."""
+    """Whether the unit's rows name their files by polarity (names_state_polarity over every name of every cell). The
+    rows a curated selection adds beside the Catalog's (added_member_rows) do not say it of them: a Pool_neg.raw beside
+    Neg_Ctrl_1.raw would make a control a negative run."""
+    from .curated_selection import added_member_rows
+
+    rows = list(project.sample_metadata or [])
+    added = added_member_rows(rows)
     return _cells_state_polarity(
-        tuple(str((sample or {}).get("raw_file") or "") for sample in project.sample_metadata or [])
+        tuple(str((sample or {}).get("raw_file") or "") for index, sample in enumerate(rows) if index not in added)
     )
 
 
