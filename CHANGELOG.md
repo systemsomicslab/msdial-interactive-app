@@ -4,6 +4,25 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.95] - Unreleased
+
+### Changed
+- The current pinned raw-metadata extractor is msrawdataworkbench `0a49df2c8` with MsdialWorkbench `f0583493a`, built as
+  `RawMetadataExtractor-0a49df2c8-f0583493a` (inventory `8c2966aa831ee3ad`, provenance verified). `plan_extractor_build`
+  and `extractor_build_root` default to it. The `7cd4389a2` build stays a built pin that a campaign accepts, as do
+  `5f604462d`, `a12293c61` and `592b6dbce`. Compared with `7cd4389a2`:
+  - #64: an Agilent `.d` or an mzML is told apart by the order of its precursors over all MS2 scans. A run without a
+    fixed order reads as DDA also where the file records no isolation width; such a file read as `Unknown` when more
+    than a quarter of its targets repeated, and a campaign left it out. A narrow list that comes back in the same order
+    reads as `PRM`, where some of these read as DDA.
+  - #61: a `.wiff` whose sampled product scans selected no precursor is decided from all its scan headers. Such an IDA
+    file read as `AIF`, and a campaign split it from its unit.
+  - 880 real files (Agilent, Bruker, SCIEX, Shimadzu, Thermo and Waters data, and mzML) were read with both builds. 136
+    verdicts differ: 103 of DDA files (94 were `Unknown`, 9 `AIF`), 28 of targeted files (18 were `DDA`, 10 `Unknown`),
+    and 5 of files whose method is not documented (`Unknown`, now `DDA`). All 463 files documented as DDA now read as
+    DDA, and none of the 255 documented as DIA, all-ion, targeted, mixed or MS1 only does.
+- A campaign's `extractor_not_pinned` refusal lists the five built pins, current first.
+
 ## [0.5.94] - Unreleased
 
 ### Fixed

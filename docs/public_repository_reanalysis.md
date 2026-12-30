@@ -863,9 +863,9 @@ and last the build in the sibling `msrawdataworkbench` working checkout, reporte
 as `working_checkout_default`. `msdial_check_raw_metadata_extractor` lists every
 candidate with its provenance status and whether it is a pinned build. The pinned
 builds are data (`PINNED_BUILDS` in `raw_metadata_extractor.py`); the current one is
-msrawdataworkbench `7cd4389a2` with MsdialWorkbench `f0583493a`, and the earlier
-built pins (`5f604462d`, `a12293c61` and `592b6dbce`, each with `f0583493a`) are still
-pinned builds a campaign accepts. A build lives beside the Interactive checkout in
+msrawdataworkbench `0a49df2c8` with MsdialWorkbench `f0583493a`, and the earlier
+built pins (`7cd4389a2`, `5f604462d`, `a12293c61` and `592b6dbce`, each with
+`f0583493a`) are still pinned builds a campaign accepts. A build lives beside the Interactive checkout in
 `RawMetadataExtractor-<raw>-<common>`, named by nine characters of each commit,
 unless its entry names another folder (`build_folder`): the `5f604462d` build is in
 `RawMetadataExtractor-5f60446-f0583493a`. A unit under a
