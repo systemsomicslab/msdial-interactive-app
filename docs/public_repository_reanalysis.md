@@ -36,6 +36,16 @@ them to centroided mzML with a reviewed ProteoWizard `msconvert` workflow and
 record the conversion in a new input manifest; changing the role label alone is
 not sufficient.
 
+The word a repository or the Catalog gives the file's role does not decide this
+(0.5.93). An mzXML or mzData of role `raw` or `converted` is one of these
+formats. Under any other word for a spectrum file (`converted_unsupported`,
+`unknown`, `archive_unknown`, or one this version does not know) it is an input,
+and `requires_conversion`, where a sample row names it; an mzXML also where a row
+names another file of its stem and no readable one is listed. Otherwise, and
+under a word that means no measurement (`auxiliary`, `sidecar`, `results`,
+`documentation`, `raw_alternate`, a folder member), it is no input and excludes
+nothing.
+
 In a campaign, and only there, an mzXML is converted by Interactive itself. A
 unit a campaign authorization covers (`campaign_authorization_path` on the plan
 and download tools, recorded in the manifest's `campaign_authorizations`) is

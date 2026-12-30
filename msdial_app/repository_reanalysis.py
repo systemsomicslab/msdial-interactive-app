@@ -12304,25 +12304,27 @@ def _split_parent_released_again(
 
 
 def project_from_dict(value: dict[str, Any]) -> RepositoryProject:
+    """A project from a Catalog handoff's translation, a request or a stored manifest, its file roles read once
+    (_translate_file_roles), so that a unit planned by an earlier version is judged and leased as a new one."""
     data = dict(value)
     files = []
+    marked: list[RepositoryFile] = []
     for item in data.get("files", []):
-        payload = {
-            "name": str(item.get("name") or item.get("path") or ""),
-            "size_bytes": int(item.get("size_bytes") or 0),
-            "url": str(item.get("url") or item.get("download_url") or ""),
-            "role": str(item.get("role") or "raw"),
-            "checksum": str(item.get("checksum") or ""),
-            "container": str(item.get("container") or ""),
-        }
-        if (
-            payload["role"] in ANALYSIS_INPUT_ROLES
-            and (item.get("requires_conversion") or requires_msdial_conversion(payload["name"]))
-        ):
-            payload["role"] = "requires_conversion"
-        files.append(RepositoryFile(**payload))
+        file = RepositoryFile(
+            name=str(item.get("name") or item.get("path") or ""),
+            size_bytes=int(item.get("size_bytes") or 0),
+            url=str(item.get("url") or item.get("download_url") or ""),
+            role=str(item.get("role") or "raw"),
+            checksum=str(item.get("checksum") or ""),
+            container=str(item.get("container") or ""),
+        )
+        if item.get("requires_conversion"):
+            marked.append(file)
+        files.append(file)
     data["files"] = files
-    return RepositoryProject(**data)
+    project = RepositoryProject(**data)
+    _translate_file_roles(project, marked)
+    return project
 
 
 # The roles MS-DIAL can open as an analysis input. "converted" means mzML here. mzXML and mzData
@@ -12330,6 +12332,63 @@ def project_from_dict(value: dict[str, Any]) -> RepositoryProject:
 # themselves - their extracted contents are attributed by _sample_file_names below. Sidecars,
 # auxiliaries and alternate encodings are never independent analysis inputs.
 ANALYSIS_INPUT_ROLES = frozenset({"raw", "converted"})
+# The role words that say a file is no measurement of its own, whatever its name: the Catalog's decision that another
+# encoding of the sample is analysed, a part of a vendor folder or a declared directory, a companion, and what is no
+# spectrum. No translation makes an input of one, even where a sample row names it.
+NOT_AN_INPUT_ROLES = frozenset({
+    "raw_alternate", "vendor_folder_member", "directory_member", "vendor_internal", "sidecar", "auxiliary",
+    "results", "processed", "documentation",
+})
+
+
+def _translate_file_roles(project: RepositoryProject, marked: Iterable[RepositoryFile] = ()) -> None:
+    """THE ONE PLACE A REPOSITORY'S ROLE WORDS ARE READ: a file that must be converted first, and is an input of this
+    unit, gets the role requires_conversion, whatever word it arrived with.
+
+    WHY. The eligibility, its conversion plan, the lease's convert stage and its attribute stage read an mzXML by
+    this one role. The Catalog's words changed under them: since 0.7.5 its MetaboLights adapter calls an mzXML
+    converted_unsupported and a packed one (x.mzXML.lzma, x.mzXML.zip) unknown or archive_unknown, where they were
+    converted and raw. The plan, which reads the sample rows too, still promised the conversion, and the convert stage
+    found no mzXML of the unit's: MTBLS5072 was downloaded, converted nothing and failed (stage7c, 2026-12-30).
+
+    - raw and converted: requires_conversion for an mzXML or mzData, and for a file the Catalog marks so (``marked``).
+    - A word that says the file is no measurement (NOT_AN_INPUT_ROLES), and an archive of a study (ARCHIVE_ROLES): kept.
+    - Any other word, one this version has never seen included, says what the file's name is and not whether it is an
+      input. The sample rows say that. An mzXML or mzData a row names is one. So is an mzXML of a row's file stem of
+      which no readable encoding is listed (MTBLS688's rows name x.dat, beside x.mzXML.lzma). Every other one keeps its
+      word and is no input: the mzXML MTBLS281 lists beside each .RAW its rows name, or a second file derived from it.
+
+    Which of a sample's encodings runs is not decided here: the encoding rule prefers a vendor file, then an mzML, to
+    an mzXML a row names. Readable files keep their words: they are matched by the sample rows (_admitted_by_unit).
+    """
+    marks = {id(item) for item in marked}
+    exact: set[str] | None = None
+    stems: set[str] = set()
+    readable: set[str] = set()
+    for item in project.files:
+        convertible = is_convertible_input(item.name)
+        needs_conversion = convertible or requires_msdial_conversion(item.name)
+        if item.role in ANALYSIS_INPUT_ROLES:
+            if needs_conversion or id(item) in marks:
+                item.role = "requires_conversion"
+            continue
+        if not needs_conversion or item.role in NOT_AN_INPUT_ROLES or item.role in ARCHIVE_ROLES:
+            continue
+        if exact is None:
+            # Read once, and only for a unit that lists such a file.
+            exact, bare = _sample_file_names(project)
+            stems = {encoding_preference.stem(name) for name in exact | bare}
+            containers = [encoding_preference.folder_of(other.name) or other.name for other in project.files]
+            readable = {
+                encoding_preference.stem(name)
+                for name in containers
+                if encoding_preference.kind(name) in {"vendor", "open"}
+            }
+        stem = encoding_preference.stem(item.name)
+        if PurePosixPath(item.name.replace("\\", "/")).name.casefold() in exact or (
+            convertible and stem in stems and stem not in readable
+        ):
+            item.role = "requires_conversion"
 
 
 def _project_allowlist(
@@ -12911,7 +12970,14 @@ def sample_raw_file_reading(sample: Mapping[str, Any] | None, project: Repositor
 
 def unit_raw_file_names(sample: Mapping[str, Any] | None, project: RepositoryProject) -> list[str]:
     """The basenames a sample row names for this unit (sample_raw_file_reading's names): every reader of a row's
-    raw_file that matches files by name reads it through this."""
+    raw_file that matches files by name reads it through this.
+
+    A cell of one name gives that name whatever the unit's other rows say, so they are not read for it:
+    sample_raw_file_reading reads every row for each row, which took 164 s for the 14,670 rows of MTBLS373 each time
+    project_from_dict read the unit."""
+    paths, joined = _joined_pieces((sample or {}).get("raw_file"))
+    if not joined:
+        return [PurePosixPath(path).name for path in paths]
     return list(sample_raw_file_reading(sample, project)["names"])
 
 

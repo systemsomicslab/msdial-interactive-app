@@ -977,8 +977,6 @@ def _project_from_analysis_unit_handoff(
     records it (msdial_app.curated_selection). A triage that does not hold raises CuratedSelectionError here, before download.
     Without it nothing changes.
     """
-    from .repository_reanalysis import requires_msdial_conversion
-
     if handoff.get("schema") != "msdial-repository-reanalysis-handoff.v1":
         raise ValueError("Unsupported or missing repository reanalysis handoff schema.")
     handoff_repository = str(handoff.get("repository") or "").strip()
@@ -1007,20 +1005,18 @@ def _project_from_analysis_unit_handoff(
         url = str(item.get("download_url") or "").strip()
         if not path or not url:
             raise ValueError(f"Analysis unit {unit_id} contains a file without path/download_url.")
-        # A vendor_folder_member keeps its role: it is downloaded and checksummed, and is never an input,
-        # so neither eligibility nor the allow-list reads it as one (a Waters _FUNC001.DAT is not a .dat
-        # file to convert). Its container says which folder it makes up.
-        role = str(item.get("role") or "raw")
-        if role in {"raw", "converted"} and (
-            bool(item.get("requires_conversion")) or requires_msdial_conversion(path)
-        ):
-            role = "requires_conversion"
+        # The role as the Catalog words it: project_from_dict reads it, with its mark, in one place
+        # (repository_reanalysis._translate_file_roles). A vendor_folder_member keeps its role: it is
+        # downloaded and checksummed, and is never an input, so neither eligibility nor the allow-list reads
+        # it as one (a Waters _FUNC001.DAT is not a .dat file to convert). Its container says which folder it
+        # makes up.
         files.append(
             {
                 "name": path,
                 "size_bytes": int(item.get("size_bytes") or 0),
                 "url": url,
-                "role": role,
+                "role": str(item.get("role") or "raw"),
+                "requires_conversion": bool(item.get("requires_conversion")),
                 "checksum": str(item.get("checksum") or ""),
                 "container": str(item.get("container") or ""),
             }

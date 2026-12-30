@@ -4,6 +4,26 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.93] - Unreleased
+
+### Fixed
+- An mzXML is converted in a campaign whatever word the Catalog gives its role. Since Catalog 0.7.5 a MetaboLights
+  mzXML arrives as `converted_unsupported`, and a packed one as `unknown` (`x.mzXML.lzma`) or `archive_unknown`
+  (`x.mzXML.zip`). They were `converted` and `raw`, the only words under which the lease took an mzXML. The conversion
+  plan, which reads the sample rows too, still named these files: MTBLS5072 was downloaded, its `convert` stage found no
+  input, and its `attribute` stage refused the unit.
+- The role words of a handoff, a request and a stored manifest are read in one place, so the plan, the eligibility, the
+  lease and the attribution agree, and a unit planned by an earlier version is leased without a new plan. A file that
+  must be converted is an input where a sample row names it, or where a row names only an unreadable file of its stem
+  (`x.dat` beside `x.mzXML.lzma`). An mzXML listed beside the vendor file its row names stays no input (MTBLS281), and
+  a vendor file or an mzML still runs instead of an mzXML of its sample. Files of a role that means no measurement
+  (`auxiliary`, `results`, `documentation`, `raw_alternate`, folder members) keep it.
+- Outside a campaign a packed mzXML of these roles excludes its unit before the download, with the reason an unpacked
+  one has. It was downloaded and failed in the `attribute` stage. mzData is excluded with its reason as before.
+- The name a sample row gives is read without reading the unit's other rows, unless the cell joins several names. Each
+  row read all of them, so the time grew with the square of the unit's size: MTBLS373 (14,670 files) took 164 s each
+  time its project was read, now 0.6 s. The lease reads the names the same way.
+
 ## [0.5.92] - Unreleased
 
 ### Fixed
