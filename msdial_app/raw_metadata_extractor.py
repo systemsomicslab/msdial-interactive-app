@@ -51,6 +51,21 @@ PIN_BUILT = "built"
 PIN_PLANNED = "planned"
 PINNED_BUILDS: tuple[dict[str, str], ...] = (
     {
+        RAW_TREE: "e8670c78a3c2cea2497f6b38cedece4b21dee2e9",
+        COMMON_TREE: "f0583493a44e73723f53ae312e33955f62052dd7",
+        "state": PIN_BUILT,
+        "recorded": "2026-12-31",
+        # msrawdataworkbench e8670c78a, the head of #65 on master 0a49df2c8: MS levels, and with them whether a run has
+        # MS2 scans, come from the headers of all scans, where an even step through the run could meet survey scans
+        # only; the acquisition method no longer depends on the number of sampled headers; the Thermo .raw reader
+        # passes the data-dependent flag of its scans; and a run whose scans state no MS level at all is Unknown
+        # instead of FullScan. Built as RawMetadataExtractor-e8670c78a-f0583493a, inventory b750b9f3326b280a,
+        # provenance verified. On 492 real files of 114 studies (Agilent, Bruker, SCIEX, Shimadzu, Thermo and Waters
+        # data, and mzML) 10 verdicts differ from the 0a49df2c8 build's: 7 Thermo DDA files that were DIA or PRM, and 3
+        # mzML files with MS2 scans that were FullScan and are Unknown.
+        "note": "MS levels and acquisition method from the headers of all scans (msrawdataworkbench #65) with MsdialWorkbench master",
+    },
+    {
         RAW_TREE: "0a49df2c815a41525cb8ed33ec951964df47d7bb",
         COMMON_TREE: "f0583493a44e73723f53ae312e33955f62052dd7",
         "state": PIN_BUILT,

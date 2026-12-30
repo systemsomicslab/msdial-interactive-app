@@ -81,6 +81,7 @@ class PinnedBuildTests(_Scratch):
         self.assertEqual(
             [
                 (fixtures.RAW_HEAD, fixtures.COMMON_HEAD, "built"),
+                (fixtures.PRECURSOR_ORDER_RAW_HEAD, fixtures.COMMON_HEAD, "built"),
                 (fixtures.THERMO_FLAG_RAW_HEAD, fixtures.COMMON_HEAD, "built"),
                 (fixtures.FOLDER_RAW_HEAD, fixtures.COMMON_HEAD, "built"),
                 (fixtures.PREVIOUS_RAW_HEAD, fixtures.COMMON_HEAD, "built"),
@@ -102,8 +103,9 @@ class PinnedBuildTests(_Scratch):
 
     def test_a_verified_build_of_an_earlier_built_pair_is_still_accepted_by_a_campaign(self) -> None:
         for name, head in (
-            ("thermo-flag", fixtures.THERMO_FLAG_RAW_HEAD), ("folder", fixtures.FOLDER_RAW_HEAD),
-            ("previous", fixtures.PREVIOUS_RAW_HEAD), ("earlier", fixtures.EARLIER_RAW_HEAD),
+            ("precursor-order", fixtures.PRECURSOR_ORDER_RAW_HEAD), ("thermo-flag", fixtures.THERMO_FLAG_RAW_HEAD),
+            ("folder", fixtures.FOLDER_RAW_HEAD), ("previous", fixtures.PREVIOUS_RAW_HEAD),
+            ("earlier", fixtures.EARLIER_RAW_HEAD),
         ):
             binary = _recorded_build(self.root / name, head, fixtures.COMMON_HEAD)
 
@@ -119,7 +121,8 @@ class PinnedBuildTests(_Scratch):
         _codes, reasons = campaign_refusal(inspect_raw_metadata_extractor(binary))
 
         self.assertIn(
-            "(0a49df2c8-f0583493a, 7cd4389a2-f0583493a, 5f604462d-f0583493a, a12293c61-f0583493a, 592b6dbce-f0583493a)",
+            "(e8670c78a-f0583493a, 0a49df2c8-f0583493a, 7cd4389a2-f0583493a, 5f604462d-f0583493a, a12293c61-f0583493a, "
+            "592b6dbce-f0583493a)",
             reasons[0],
         )
 
