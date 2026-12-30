@@ -12538,6 +12538,17 @@ POLARITY_NAME_TOKENS = {"pos": "Positive", "positive": "Positive", "neg": "Negat
 # 20200715_004_QC-neg.mzML beside its _pos and _neg samples, ST002510's GL_NEG_Ctrl_B3_1.raw, ST003858's
 # Blank_POS_001.mzML). name_polarities therefore reads such a token as a polarity only in a listing that names
 # its files by polarity, and only in a name that states no polarity by a token of its own.
+#
+# BOTH POLARITIES RIGHT AFTER SUCH A TOKEN (0.5.94). QC_Control_pos_neg_01.mzML is one file measured with polarity
+# switching, an input of the positive unit and of the negative one. Read token by token, its pos stood beside control and
+# its neg beside no such token, so the name stated Negative alone, and the attribution coverage refused a positive unit
+# for its own control pools. The two tokens are read as one word there (names_both_polarities): a sample row's name
+# states both polarities (sample_raw_file_reading), and everywhere else the word refuses nothing, as a lone token beside
+# control does. Never where such a token follows them: in S1_neg_pos_ctrl.raw the second word is the control's, and
+# MTBLS2522's two ..._HILIC_pos_neg_blank.mzML lie among its positive runs. A pair beside no such token
+# (S1_pos_neg_01.raw) is read as it was, both polarities: the coverage takes it in either unit, and an inferred pairing
+# in neither, since it may be a mode and a sample's word (HILIC_POS_Neg_E). No unit needs that inference by the names
+# the Catalog lists (MTBLS432's and MTBLS78's are listed files, which their rows name exactly).
 POLARITY_EXEMPTING_TOKENS = frozenset({"control", "ctrl", "blank", "qc"})
 # The suffixes a name's stem is read without, as metadata_match_keys reads them.
 _PAIRING_NAME_SUFFIXES = (".wiff2", ".wiff", ".mzml", ".mzxml", ".raw", ".cdf", ".lcd", ".qgd", ".abf", ".d")
@@ -12547,9 +12558,21 @@ def _name_tokens(text: str) -> list[str]:
     return [token for token in _NAME_TOKEN_SPLIT.split(str(text or "").casefold()) if token]
 
 
-def _polarity_token_reading(text: str) -> tuple[set[str], set[str]]:
+def _begins_both_polarities(tokens: list[str], index: int) -> bool:
+    """Whether the token at ``index`` begins a pos/neg pair right after a control, ctrl, blank or QC token, with no such
+    token after the pair: QC_Control_pos_neg_01 (BOTH POLARITIES RIGHT AFTER SUCH A TOKEN)."""
+    return (
+        index > 0
+        and tokens[index - 1] in POLARITY_EXEMPTING_TOKENS
+        and {POLARITY_NAME_TOKENS.get(token) for token in tokens[index:index + 2]} == {"Positive", "Negative"}
+        and not POLARITY_EXEMPTING_TOKENS.intersection(tokens[index + 2:index + 3])
+    )
+
+
+def _polarity_token_reading(text: str) -> tuple[set[str], set[str], bool]:
     """(the polarities a name - or a path's folders and name - states by a pos/neg token of its own, those it
-    states only by a token beside a control, ctrl, blank or QC token: POLARITY_EXEMPTING_TOKENS).
+    states only by a token beside a control, ctrl, blank or QC token: POLARITY_EXEMPTING_TOKENS, whether its name gives
+    both right after such a token: _begins_both_polarities, whose two tokens are in neither set).
 
     Only the name itself (the path's last part) can hold such a token. A folder's pos/neg token always states
     its polarity, whatever stands beside it: a shared archive sorts its runs into QC_NEG/ and Blank_POS/ as it
@@ -12557,6 +12580,7 @@ def _polarity_token_reading(text: str) -> tuple[set[str], set[str]]:
     2026-10-07)."""
     plain: set[str] = set()
     beside_exempting: set[str] = set()
+    both = False
     parts = [part for part in str(text or "").replace("\\", "/").split("/") if part.strip()]
     for position, part in enumerate(parts):
         is_name = position == len(parts) - 1
@@ -12567,10 +12591,13 @@ def _polarity_token_reading(text: str) -> tuple[set[str], set[str]]:
         for index, token in enumerate(tokens):
             if token not in POLARITY_NAME_TOKENS:
                 continue
+            if is_name and (_begins_both_polarities(tokens, index) or _begins_both_polarities(tokens, index - 1)):
+                both = True
+                continue
             beside = tokens[max(index - 1, 0):index] + tokens[index + 1:index + 2]
             exempting = is_name and any(neighbour in POLARITY_EXEMPTING_TOKENS for neighbour in beside)
             (beside_exempting if exempting else plain).add(POLARITY_NAME_TOKENS[token])
-    return plain, beside_exempting
+    return plain, beside_exempting, both
 
 
 # A TRAILING POLARITY MARKER (R4 of the stage3b triage of 2026-11-15). Metabolomics Workbench ST003328 declares
@@ -12643,8 +12670,14 @@ def _sample_id_polarities(text: str, *, polarity_named: bool = True, glued: bool
 
 def names_state_polarity(texts: Iterable[str]) -> bool:
     """Whether a listing names its files by polarity: some name states one by a pos/neg token that is beside no
-    control, ctrl, blank or QC token (x_pos.raw, NEG/x.raw)."""
-    return any(_polarity_token_reading(text)[0] for text in texts)
+    control, ctrl, blank or QC token (x_pos.raw, NEG/x.raw), or both right after one (names_both_polarities)."""
+    return any(plain or both for plain, _beside_exempting, both in map(_polarity_token_reading, texts))
+
+
+def names_both_polarities(name: str) -> bool:
+    """Whether a file name gives both polarities right after a control, ctrl, blank or QC token (QC_Control_pos_neg_01):
+    one file with scans of both, an input of either polarity's unit (BOTH POLARITIES RIGHT AFTER SUCH A TOKEN)."""
+    return _polarity_token_reading(name)[2]
 
 
 def name_polarities(text: str, *, polarity_named: bool) -> set[str]:
@@ -12655,9 +12688,10 @@ def name_polarities(text: str, *, polarity_named: bool) -> set[str]:
     polarity by a token of its own as well states that one only (x_Neg_Ctrl_1_neg.raw: Negative). Only where
     such a token is the name's sole polarity token and the name comes from a listing that names its files by
     polarity (``polarity_named``, names_state_polarity) is it read as the file's polarity, as the Catalog's
-    20200715_004_QC-neg.mzML is beside its _pos and _neg samples.
+    20200715_004_QC-neg.mzML is beside its _pos and _neg samples. Both polarities right after such a token
+    (names_both_polarities) are not among them: what refuses a file by its name refuses it in neither unit for those.
     """
-    plain, beside_exempting = _polarity_token_reading(text)
+    plain, beside_exempting, _both = _polarity_token_reading(text)
     if plain or not polarity_named:
         return plain
     return beside_exempting
@@ -12904,7 +12938,8 @@ def sample_raw_file_reading(sample: Mapping[str, Any] | None, project: Repositor
     (legacy_name: JOINED_NAMES_SEVERAL_SAMPLES with the names left as candidates, or JOINED_NAME_STATES_NO_POLARITY
     where a kept name states no polarity beside names that state one), or gets no name (JOINED_NAMES_ANOTHER_UNIT where
     every name was another unit's, JOINED_NAMES_SHARE_A_BASENAME where a kept name's basename is another name's).
-    polarities: what the row's names state (a joined cell's by _joined_name_reading, one name's by name_polarities)."""
+    polarities: what the row's names state (a joined cell's by _joined_name_reading, one name's by name_polarities), both
+    where a name gives both right after a control or QC token (names_both_polarities)."""
     raw_file = (sample or {}).get("raw_file")
     paths, joined = _joined_pieces(raw_file)
     names = [PurePosixPath(path).name for path in paths]
@@ -12913,10 +12948,15 @@ def sample_raw_file_reading(sample: Mapping[str, Any] | None, project: Repositor
     if not joined:
         result["polarities"] = sorted(
             {polarity for name in names for polarity in name_polarities(name, polarity_named=polarity_named)}
+            | ({"Positive", "Negative"} if any(names_both_polarities(name) for name in names) else set())
         )
         return result
     readings = {path: _joined_name_reading(path, polarity_named=polarity_named) for path in paths}
-    result["polarities"] = sorted({polarity for polarities, _ in readings.values() for polarity in polarities})
+    of_both = {path for path in paths if names_both_polarities(path)}
+    result["polarities"] = sorted(
+        {polarity for polarities, _ in readings.values() for polarity in polarities}
+        | ({"Positive", "Negative"} if of_both else set())
+    )
     unit_polarity = _unit_polarity(project)
     chromatography = unit_chromatography(project)
     kept = list(paths)
@@ -12959,7 +12999,9 @@ def sample_raw_file_reading(sample: Mapping[str, Any] | None, project: Repositor
                       candidates=[PurePosixPath(path).name for path in kept])
     elif len({encoding_preference.stem(path) for path in kept}) > 1:
         as_legacy(JOINED_NAMES_SEVERAL_SAMPLES)
-    elif unit_polarity and any(readings[path][0] for path in paths) and any(not readings[path][0] for path in kept):
+    elif unit_polarity and any(readings[path][0] for path in paths) and any(
+        not readings[path][0] and path not in of_both for path in kept
+    ):
         # S1_pos.raw; S1.raw in a negative unit: S1.raw states nothing, and that it is the negative run is an inference
         # (it may be the positive run's conversion, or another column's file), never a reading of the cell.
         as_legacy(JOINED_NAME_STATES_NO_POLARITY)

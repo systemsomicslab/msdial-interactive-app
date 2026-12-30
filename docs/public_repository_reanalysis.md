@@ -152,7 +152,13 @@ as `NEG/`). In a file name it is still read as a polarity in two cases: where it
 name's only polarity token and that side's names (declared, or members) name
 their files by polarity elsewhere, as the Catalog's `20200715_004_QC-neg.mzML` is
 beside its `_pos` and `_neg` files; and where the name has a polarity token of
-its own elsewhere, which is then the one it states. Each
+its own elsewhere, which is then the one it states. Both polarities right after such
+a token (`QC_Control_pos_neg_01.mzML`: one file measured with polarity switching)
+are read together and refuse nothing (0.5.94), and the attribution coverage counts
+the row in the positive unit and in the negative one; where such a token follows
+them (`S1_neg_pos_ctrl.raw`) the second word is the control's, and the first the
+file's polarity. A pair beside no such token (`S1_pos_neg_01.raw`) states both: the
+coverage counts its row in either unit, and an inferred pairing takes it in neither. Each
 inferred pairing is left on record: `name_pairing` on the lineage row
 (`paired_by` `leading_identifier_token` and its `key`), `inferred_name_pairings`
 and `refused_name_pairings` on the attribute stage, `input_name_pairings` and the
