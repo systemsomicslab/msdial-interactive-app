@@ -20,6 +20,9 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
   (`auxiliary`, `results`, `documentation`, `raw_alternate`, folder members) keep it.
 - Outside a campaign a packed mzXML of these roles excludes its unit before the download, with the reason an unpacked
   one has. It was downloaded and failed in the `attribute` stage. mzData is excluded with its reason as before.
+- The name a sample row gives is read without reading the unit's other rows, unless the cell joins several names. Each
+  row read all of them, so the time grew with the square of the unit's size: MTBLS373 (14,670 files) took 164 s each
+  time its project was read, now 0.6 s. The lease reads the names the same way.
 
 ## [0.5.92] - Unreleased
 

@@ -12970,7 +12970,14 @@ def sample_raw_file_reading(sample: Mapping[str, Any] | None, project: Repositor
 
 def unit_raw_file_names(sample: Mapping[str, Any] | None, project: RepositoryProject) -> list[str]:
     """The basenames a sample row names for this unit (sample_raw_file_reading's names): every reader of a row's
-    raw_file that matches files by name reads it through this."""
+    raw_file that matches files by name reads it through this.
+
+    A cell of one name gives that name whatever the unit's other rows say, so they are not read for it:
+    sample_raw_file_reading reads every row for each row, which took 164 s for the 14,670 rows of MTBLS373 each time
+    project_from_dict read the unit."""
+    paths, joined = _joined_pieces((sample or {}).get("raw_file"))
+    if not joined:
+        return [PurePosixPath(path).name for path in paths]
     return list(sample_raw_file_reading(sample, project)["names"])
 
 

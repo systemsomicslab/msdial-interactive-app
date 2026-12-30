@@ -19,6 +19,7 @@ import lzma
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from msdial_app import mcp_server
 from msdial_app.repository_analysis_rows import build_repository_analysis_rows
@@ -262,6 +263,25 @@ class WhatNothingConvertsAndWhatIsNoMeasurement(_Scratch):
 
         self.assertEqual({"S01.mzXML": "requires_conversion", "S02.raw": "raw", "S02.mzXML": UNSUPPORTED}, _roles(project))
         self.assertEqual(project["files"], again.as_dict()["files"])
+
+
+class AUnitOfManyFilesIsReadInOnePass(unittest.TestCase):
+    def test_a_row_of_one_name_does_not_read_the_units_other_rows(self) -> None:
+        """MTBLS373 lists 14,670 files, each with its row. Whether the rows name files by polarity was asked again for
+        each row, by reading every row: 164 s each time project_from_dict read the unit. Only a joined cell needs it."""
+        names = [f"FILES/S{index:03d}.mzXML" for index in range(200)]
+        unit = {
+            "repository": "metabolights", "accession": "MTBLS373", "analysis_unit_id": "mtbls373",
+            "files": [{"name": name, "role": UNSUPPORTED} for name in names],
+            "sample_metadata": [{"sample_id": Path(name).stem, "raw_file": name} for name in names],
+        }
+
+        with patch(
+            "msdial_app.repository_reanalysis.rows_name_files_by_polarity", side_effect=AssertionError("read every row")
+        ):
+            project = project_from_dict(unit)
+
+        self.assertEqual({"requires_conversion"}, {item.role for item in project.files})
 
 
 if __name__ == "__main__":
