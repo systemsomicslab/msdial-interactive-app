@@ -1606,6 +1606,68 @@ class ClaimLockTests(StoreTestCase):
         self.assertEqual(V1, (self.unit_data("unit-b") / "sample1.mzML").read_bytes())
         self.assertEqual(["unit-b"], self.store.gc(self.authorization())["kept"][0]["live_claims"])
 
+    def test_an_extraction_does_not_drop_a_url_that_came_to_share_the_object(self) -> None:
+        """Unit-b's URL gives the same archive between unit-a's install and its extraction, and extracts first.
+
+        Unit-a wrote back the record it had read before, without unit-b's URL and with the tree extracted again.
+        gc reads the claims of the URLs in that record, so it collected the object under unit-b's live claim.
+        """
+        other = ARCHIVE_URL.replace("ST000001.zip", "copy.zip")
+        fetcher = FakeFetcher({ARCHIVE_URL: ARCHIVE, other: ARCHIVE})
+        extract = ZipExtractor()
+        installed, extracted = threading.Event(), threading.Event()
+        errors: list[BaseException] = []
+        point_index = DownloadStore._point_index
+
+        def pointing(store: DownloadStore, key: str, url: str, *args, **options):
+            if url == ARCHIVE_URL:
+                installed.set()
+                extracted.wait(30)
+            return point_index(store, key, url, *args, **options)
+
+        def run() -> None:
+            try:
+                self.fetch("unit-a", fetcher, url=ARCHIVE_URL, name="ST000001.zip", extract=extract)
+            except BaseException as error:  # surfaced below; a thread cannot fail the test itself
+                errors.append(error)
+
+        first = threading.Thread(target=run)
+        with mock.patch.object(DownloadStore, "_point_index", pointing):
+            first.start()
+            try:
+                self.assertTrue(installed.wait(10))
+                object_id = self.fetch("unit-b", fetcher, url=other, name="copy.zip", extract=extract)["object_id"]
+            finally:
+                extracted.set()
+                first.join(30)
+
+        self.assertEqual([], errors)
+        self.assertEqual({ARCHIVE_URL, other}, {item["url"] for item in self.store.entry(object_id)["urls"]})
+        self.assertEqual(1, extract.calls, "the tree unit-b extracted is unit-a's too")
+        self.store.release_unit("unit-a", "raw_cleaned")
+        collected = self.store.gc(self.authorization())
+        self.assertEqual([], collected["collected"])
+        self.assertEqual([{"object_id": object_id, "live_claims": ["unit-b"]}], collected["kept"])
+        self.materialize("unit-b", url=other, source="tree", target="")
+
+    def test_a_collection_that_fails_at_one_lock_leaves_none_of_the_others(self) -> None:
+        """They were left held, and kept fresh while the process ran, so each claim on their URLs waited for good."""
+        names = [f"u-{number}" for number in range(5)]
+        for method, left in (("acquire", []), ("release", ["u-3.lock"])):
+            whole = getattr(download_store.StoreLock, method)
+
+            def failing(lock, *args, whole=whole, **options):
+                if lock.path.name == "u-3.lock":
+                    raise PermissionError("synthetic")
+                return whole(lock, *args, **options)
+
+            with self.subTest(method=method):
+                with mock.patch.object(download_store.StoreLock, method, failing):
+                    with self.assertRaisesRegex(PermissionError, "synthetic"):
+                        with self.store._try_locks(names, ""):
+                            pass
+                self.assertEqual(left, os.listdir(self.store.root / "locks"))
+
     def test_a_pre_claim_does_not_wait_for_a_transfer_in_progress(self) -> None:
         transfer = self.store.lock(f"u-{self.store.url_key(URL)}").acquire()
         claimer = threading.Thread(target=self.store.claim, args=(URL, "unit-b"), kwargs={"source": "batch_plan"})

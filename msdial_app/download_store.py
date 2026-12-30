@@ -432,6 +432,18 @@ class StoreLock:
                 marker.unlink()
 
 
+def _release_all(held: list[StoreLock]) -> None:
+    """Release every lock and empty the list, the last taken first; the first failure is raised once all are done."""
+    failure: OSError | None = None
+    while held:
+        try:
+            held.pop().release()
+        except OSError as error:
+            failure = failure or error
+    if failure is not None:
+        raise failure
+
+
 def inspect_lock(path: Path, stale_seconds: float = LOCK_STALE_SECONDS) -> dict[str, Any] | None:
     """Describe a lock file and judge whether it is stale. None when there is no lock file."""
     path = Path(path)
@@ -1162,6 +1174,11 @@ class DownloadStore:
                     raise DeclaredChecksumMismatch(f"MD5 checksum mismatch for {object_name}. {detail}")
                 if extract is not None:
                     with self._locked(f"o-{entry['object_id']}", job_id=job_id, timeout=lock_timeout):
+                        # Read again under the lock: another URL of the same bytes may have added itself, and the
+                        # tree, since _install. Written back without that URL, the entry hides its claims from gc.
+                        entry = self._ready_entry(entry["object_id"])
+                        if entry is None:
+                            raise StoreError(f"Object {pointed['object_id']} is not ready; fetch_or_reuse it again.")
                         if not entry.get("tree") or not self.verify_members(entry["object_id"])["tree_intact"]:
                             entry = self._extract_locked(entry, extract, unit_id, job_id, reason)
             assert entry is not None
@@ -1910,24 +1927,25 @@ class DownloadStore:
 
     @contextlib.contextmanager
     def _try_locks(self, names: list[str], job_id: str) -> Iterator[bool]:
-        """Take every lock without waiting, or none. GC never waits, so it can never deadlock."""
+        """Take every lock without waiting, or none. GC never waits, so it can never deadlock.
+
+        None is left behind when one of them cannot be created or deleted: this process would keep the others
+        fresh until it ends, and every claim on their URLs would wait for it.
+        """
         held: list[StoreLock] = []
         acquired = True
-        for name in names:
-            try:
-                held.append(self.lock(name, job_id=job_id).acquire(timeout=0))
-            except StoreLockTimeout:
-                acquired = False
-                break
         try:
+            for name in names:
+                try:
+                    held.append(self.lock(name, job_id=job_id).acquire(timeout=0))
+                except StoreLockTimeout:
+                    acquired = False
+                    break
             if not acquired:
-                for handle in reversed(held):
-                    handle.release()
-                held = []
+                _release_all(held)
             yield acquired
         finally:
-            for handle in reversed(held):
-                handle.release()
+            _release_all(held)
 
     # ---- status ----------------------------------------------------------------------------------
 
