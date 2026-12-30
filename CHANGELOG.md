@@ -4,6 +4,20 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.94] - Unreleased
+
+### Fixed
+- A control, blank or QC file measured with polarity switching and named for both polarities (`QC_Control_pos_neg_01`)
+  is an input of the positive unit and of the negative one. Its first polarity word stood beside `control`, where a word
+  may name a sample, and the second beside no such word, so the name was read as the second polarity alone. A positive
+  unit whose control pools have such names was refused after its download
+  (`attribution_admitted_another_units_inputs`), although its samples' `S1_pos_neg_01` were read as both.
+- The two words are now read as one where they follow such a word and none follows them. The attribution coverage takes
+  the row in either unit, and an inferred pairing, a joined cell and a unit-scoped archive refuse the file in neither.
+  A name whose control word follows the pair (`S1_neg_pos_ctrl`, `x_pos_neg_blank`) keeps its reading, since there the
+  second word is the control's. A pair beside no such word is read as before: the coverage takes it in either unit, an
+  inferred pairing in neither.
+
 ## [0.5.93] - Unreleased
 
 ### Fixed
