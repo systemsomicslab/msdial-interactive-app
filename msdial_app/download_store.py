@@ -432,6 +432,18 @@ class StoreLock:
                 marker.unlink()
 
 
+def _release_all(held: list[StoreLock]) -> None:
+    """Release every lock and empty the list, the last taken first; the first failure is raised once all are done."""
+    failure: OSError | None = None
+    while held:
+        try:
+            held.pop().release()
+        except OSError as error:
+            failure = failure or error
+    if failure is not None:
+        raise failure
+
+
 def inspect_lock(path: Path, stale_seconds: float = LOCK_STALE_SECONDS) -> dict[str, Any] | None:
     """Describe a lock file and judge whether it is stale. None when there is no lock file."""
     path = Path(path)
@@ -1012,10 +1024,8 @@ class DownloadStore:
 
     def live_claims(self, object_id: str) -> list[dict[str, Any]]:
         """Claims that keep an object: live, and naming it (or, while pending, its URL's current object)."""
-        entry = self.entry(object_id) or {}
-        keys = sorted({item.get("url_key") for item in entry.get("urls") or [] if item.get("url_key")})
         live = []
-        for key in keys:
+        for key in _entry_url_keys(self.entry(object_id) or {}):
             index = _read_json(self.index_path(key)) or {}
             for path in _claim_files(self.root / "claims" / key):
                 claim = _read_json(path)
@@ -1164,6 +1174,11 @@ class DownloadStore:
                     raise DeclaredChecksumMismatch(f"MD5 checksum mismatch for {object_name}. {detail}")
                 if extract is not None:
                     with self._locked(f"o-{entry['object_id']}", job_id=job_id, timeout=lock_timeout):
+                        # Read again under the lock: another URL of the same bytes may have added itself, and the
+                        # tree, since _install. Written back without that URL, the entry hides its claims from gc.
+                        entry = self._ready_entry(entry["object_id"])
+                        if entry is None:
+                            raise StoreError(f"Object {pointed['object_id']} is not ready; fetch_or_reuse it again.")
                         if not entry.get("tree") or not self.verify_members(entry["object_id"])["tree_intact"]:
                             entry = self._extract_locked(entry, extract, unit_id, job_id, reason)
             assert entry is not None
@@ -1745,7 +1760,8 @@ class DownloadStore:
         record's file, the units it covered and the releases that freed the object) and
         members.tsv; its obj, t and partial files go. The decision and the collection are made
         under the URL's claim lock, so a claim written meanwhile is never deleted from under. An
-        object whose locks are held is left for a later pass rather than waited for.
+        object whose locks are held is left for a later pass rather than waited for, and so is one
+        that another URL came to share while its locks were taken: gc does not hold that URL's.
         """
         authority = _gc_authority(authorization)
         result: dict[str, Any] = {
@@ -1778,7 +1794,7 @@ class DownloadStore:
             entry = self.entry(object_id)
             if not entry or entry.get("state") == "collected":
                 continue
-            keys = sorted({item.get("url_key") for item in entry.get("urls") or [] if item.get("url_key")})
+            keys = _entry_url_keys(entry)
             names = [f"u-{key}" for key in keys] + [f"o-{object_id}"] + [f"c-{key}" for key in keys]
             with self._try_locks(names, job_id) as held:
                 if not held:
@@ -1787,6 +1803,10 @@ class DownloadStore:
                 # Read again under the locks: a consumer may have changed it since.
                 entry = self.entry(object_id)
                 if not entry or entry.get("state") == "collected":
+                    continue
+                if _entry_url_keys(entry) != keys:
+                    # A URL under fetch gave the same bytes meanwhile; its claim may not name the object yet.
+                    result["busy"].append(object_id)
                     continue
                 live = self.live_claims(object_id)
                 if live:
@@ -1907,24 +1927,25 @@ class DownloadStore:
 
     @contextlib.contextmanager
     def _try_locks(self, names: list[str], job_id: str) -> Iterator[bool]:
-        """Take every lock without waiting, or none. GC never waits, so it can never deadlock."""
+        """Take every lock without waiting, or none. GC never waits, so it can never deadlock.
+
+        None is left behind when one of them cannot be created or deleted: this process would keep the others
+        fresh until it ends, and every claim on their URLs would wait for it.
+        """
         held: list[StoreLock] = []
         acquired = True
-        for name in names:
-            try:
-                held.append(self.lock(name, job_id=job_id).acquire(timeout=0))
-            except StoreLockTimeout:
-                acquired = False
-                break
         try:
+            for name in names:
+                try:
+                    held.append(self.lock(name, job_id=job_id).acquire(timeout=0))
+                except StoreLockTimeout:
+                    acquired = False
+                    break
             if not acquired:
-                for handle in reversed(held):
-                    handle.release()
-                held = []
+                _release_all(held)
             yield acquired
         finally:
-            for handle in reversed(held):
-                handle.release()
+            _release_all(held)
 
     # ---- status ----------------------------------------------------------------------------------
 
@@ -2672,6 +2693,11 @@ def _sorted_children(directory: Path) -> list[Path]:
         return sorted(directory.iterdir())
     except (FileNotFoundError, NotADirectoryError):
         return []
+
+
+def _entry_url_keys(entry: Mapping[str, Any]) -> list[str]:
+    """The keys of every URL that served the object's bytes."""
+    return sorted({item.get("url_key") for item in entry.get("urls") or [] if item.get("url_key")})
 
 
 def _claim_files(directory: Path) -> list[Path]:

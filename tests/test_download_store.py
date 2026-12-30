@@ -527,6 +527,42 @@ class LockTests(StoreTestCase):
         self.assertTrue(handle.path.exists())
         self.assertTrue(handle.lost)
 
+    def test_processes_never_hold_one_lock_at_once_from_a_stale_one_on(self) -> None:
+        """Three processes start on the lock a dead one left, and take it from each other afterwards."""
+        path = self.plant_lock(pid=_dead_pid(), age_seconds=3600)
+        code = (
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            "from msdial_app.download_store import StoreLock\n"
+            "held, recovered = [], 0\n"
+            "for _ in range(15):\n"
+            "    lock = StoreLock(Path(sys.argv[1]), poll_seconds=0.002).acquire(timeout=60)\n"
+            "    start = time.monotonic_ns()\n"
+            "    time.sleep(0.005)\n"
+            "    lock.ensure_held()\n"
+            "    held.append([start, time.monotonic_ns()])\n"
+            "    recovered += len(lock.recovered)\n"
+            "    lock.release()\n"
+            "print(json.dumps([held, recovered]))\n"
+        )
+        environment = {**os.environ, "PYTHONPATH": str(Path(download_store.__file__).resolve().parents[1])}
+        children = [
+            subprocess.Popen([sys.executable, "-c", code, str(path)], env=environment, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            for _ in range(3)
+        ]
+        answers = []
+        for child in children:
+            output, error = child.communicate(timeout=120)
+            self.assertEqual(0, child.returncode, error)
+            answers.append(json.loads(output))
+        # monotonic_ns is one clock for every process of the machine.
+        held = sorted(interval for intervals, _recovered in answers for interval in intervals)
+        self.assertEqual(45, len(held))
+        self.assertEqual([], [(one, two) for one, two in zip(held, held[1:]) if two[0] < one[1]])
+        self.assertGreaterEqual(sum(recovered for _intervals, recovered in answers), 1, "the stale lock was taken over")
+        self.assertFalse(path.exists())
+
 
 class LivenessTests(unittest.TestCase):
     def test_liveness_is_read_and_never_signalled(self) -> None:
@@ -1392,6 +1428,53 @@ class MisleadingHeadTests(StoreTestCase):
         self.assertNotIn("head_size_mismatch", self.store.lookup(URL), "it named bytes the URL no longer serves")
 
 
+class ManyUrlsOfOneObjectTests(StoreTestCase):
+    """The empty files of vendor raw folders are one object, whose URLs are counted in thousands."""
+
+    def plant(self, count: int) -> str:
+        """An object ``count`` URLs of unit-a served, its claims released: the records of one fetch, repeated."""
+        object_id = self.fetch("unit-a", FakeFetcher({URL: b""}), name="lock.file")["object_id"]
+        self.store.release_unit("unit-a", "raw_cleaned")
+        entry, index, claim = self.store.entry(object_id), self.store.lookup(URL), self.store.read_claim(URL, "unit-a")
+        for number in range(1, count):
+            url = f"{URL}/run{number}.d/lock.file"
+            key = self.store.url_key(url)
+            entry["urls"].append({"url": url, "url_key": key, "name": "lock.file"})
+            for path, record in ((self.store.index_path(key), index), (self.store.claim_path(key, "unit-a"), claim)):
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps({**record, "url": url, "url_key": key}), encoding="utf-8")
+        self.store.entry_path(object_id).write_text(json.dumps(entry), encoding="utf-8")
+        return object_id
+
+    def test_an_object_of_two_thousand_urls_is_collected_with_one_heartbeat_thread(self) -> None:
+        """It is collected under 4,001 locks. With a heartbeat thread for each, one stood still for over an hour."""
+        self.store.lock_heartbeat_seconds = 1.0  # so that the locks are beaten while they are taken and released
+        object_id = self.plant(2000)
+        done = threading.Event()
+        threads: list[int] = []
+
+        def count_threads() -> None:
+            while not done.wait(0.05):
+                threads.append(threading.active_count())
+
+        counter = threading.Thread(target=count_threads)
+        counter.start()
+        before = threading.active_count()
+        started = time.monotonic()
+        try:
+            result = self.store.gc(self.authorization())
+        finally:
+            done.set()
+            counter.join()
+
+        self.assertEqual([(object_id, "collected")], [(item["object_id"], item["state"]) for item in result["collected"]])
+        self.assertEqual(2000, len(self.store.entry(object_id)["release_record"]))
+        self.assertLessEqual(max(threads), before + 1, "at most the one heartbeat thread was started")
+        self.assertEqual([], os.listdir(self.store.root / "locks"))
+        # Linear work: half a minute where a virus scanner reads each new small file, a few seconds elsewhere.
+        self.assertLess(time.monotonic() - started, 240)
+
+
 class DirectoryLengthTests(StoreTestCase):
     """CreateDirectoryW and .NET Framework refuse directories of 248 characters or more."""
 
@@ -1476,6 +1559,114 @@ class ClaimLockTests(StoreTestCase):
         self.assertNotIn("unit-b", {row["unit_id"] for row in tombstone["release_record"]})
         self.assertGreaterEqual(race["claim"]["claimed_at"], tombstone["collected_at"])
         self.assertEqual("refetched", self.fetch("unit-b", fetcher)["action"])
+
+    def test_an_object_another_url_came_to_share_while_gc_took_its_locks_is_left(self) -> None:
+        """Unit-b's URL gives the bytes unit-a released, after gc read the object's URLs and before it locked them.
+
+        Unit-b's claim is live but names no object yet, and its URL points at none, so only the URL's own lock,
+        which gc does not hold, would tell gc of it. gc collected the object, and unit-b's lease then failed.
+        """
+        other = URL.replace("sample1", "sample2")
+        fetcher = FakeFetcher({URL: V1, other: V1})
+        self.fetch("unit-a", fetcher)
+        self.store.release_unit("unit-a", "raw_cleaned")
+        installed, decided = threading.Event(), threading.Event()
+        errors: list[BaseException] = []
+        point_index, try_locks = DownloadStore._point_index, DownloadStore._try_locks
+
+        def pointing(store: DownloadStore, *args, **options):
+            installed.set()
+            decided.wait(30)
+            return point_index(store, *args, **options)
+
+        def run() -> None:
+            try:
+                self.fetch("unit-b", fetcher, url=other)
+            except BaseException as error:  # surfaced below; a thread cannot fail the test itself
+                errors.append(error)
+
+        consumer = threading.Thread(target=run)
+
+        def locking(store: DownloadStore, names: list[str], job_id: str):
+            consumer.start()
+            self.assertTrue(installed.wait(10))
+            return try_locks(store, names, job_id)
+
+        with mock.patch.object(DownloadStore, "_point_index", pointing):
+            with mock.patch.object(DownloadStore, "_try_locks", locking):
+                try:
+                    collected = self.store.gc(self.authorization())
+                finally:
+                    decided.set()
+                    consumer.join(30)
+
+        self.assertEqual([], errors)
+        self.assertEqual(([], 1), (collected["collected"], len(collected["busy"])))
+        self.materialize("unit-b", url=other)
+        self.assertEqual(V1, (self.unit_data("unit-b") / "sample1.mzML").read_bytes())
+        self.assertEqual(["unit-b"], self.store.gc(self.authorization())["kept"][0]["live_claims"])
+
+    def test_an_extraction_does_not_drop_a_url_that_came_to_share_the_object(self) -> None:
+        """Unit-b's URL gives the same archive between unit-a's install and its extraction, and extracts first.
+
+        Unit-a wrote back the record it had read before, without unit-b's URL and with the tree extracted again.
+        gc reads the claims of the URLs in that record, so it collected the object under unit-b's live claim.
+        """
+        other = ARCHIVE_URL.replace("ST000001.zip", "copy.zip")
+        fetcher = FakeFetcher({ARCHIVE_URL: ARCHIVE, other: ARCHIVE})
+        extract = ZipExtractor()
+        installed, extracted = threading.Event(), threading.Event()
+        errors: list[BaseException] = []
+        point_index = DownloadStore._point_index
+
+        def pointing(store: DownloadStore, key: str, url: str, *args, **options):
+            if url == ARCHIVE_URL:
+                installed.set()
+                extracted.wait(30)
+            return point_index(store, key, url, *args, **options)
+
+        def run() -> None:
+            try:
+                self.fetch("unit-a", fetcher, url=ARCHIVE_URL, name="ST000001.zip", extract=extract)
+            except BaseException as error:  # surfaced below; a thread cannot fail the test itself
+                errors.append(error)
+
+        first = threading.Thread(target=run)
+        with mock.patch.object(DownloadStore, "_point_index", pointing):
+            first.start()
+            try:
+                self.assertTrue(installed.wait(10))
+                object_id = self.fetch("unit-b", fetcher, url=other, name="copy.zip", extract=extract)["object_id"]
+            finally:
+                extracted.set()
+                first.join(30)
+
+        self.assertEqual([], errors)
+        self.assertEqual({ARCHIVE_URL, other}, {item["url"] for item in self.store.entry(object_id)["urls"]})
+        self.assertEqual(1, extract.calls, "the tree unit-b extracted is unit-a's too")
+        self.store.release_unit("unit-a", "raw_cleaned")
+        collected = self.store.gc(self.authorization())
+        self.assertEqual([], collected["collected"])
+        self.assertEqual([{"object_id": object_id, "live_claims": ["unit-b"]}], collected["kept"])
+        self.materialize("unit-b", url=other, source="tree", target="")
+
+    def test_a_collection_that_fails_at_one_lock_leaves_none_of_the_others(self) -> None:
+        """They were left held, and kept fresh while the process ran, so each claim on their URLs waited for good."""
+        names = [f"u-{number}" for number in range(5)]
+        for method, left in (("acquire", []), ("release", ["u-3.lock"])):
+            whole = getattr(download_store.StoreLock, method)
+
+            def failing(lock, *args, whole=whole, **options):
+                if lock.path.name == "u-3.lock":
+                    raise PermissionError("synthetic")
+                return whole(lock, *args, **options)
+
+            with self.subTest(method=method):
+                with mock.patch.object(download_store.StoreLock, method, failing):
+                    with self.assertRaisesRegex(PermissionError, "synthetic"):
+                        with self.store._try_locks(names, ""):
+                            pass
+                self.assertEqual(left, os.listdir(self.store.root / "locks"))
 
     def test_a_pre_claim_does_not_wait_for_a_transfer_in_progress(self) -> None:
         transfer = self.store.lock(f"u-{self.store.url_key(URL)}").acquire()
