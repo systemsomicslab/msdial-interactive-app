@@ -51,6 +51,21 @@ PIN_BUILT = "built"
 PIN_PLANNED = "planned"
 PINNED_BUILDS: tuple[dict[str, str], ...] = (
     {
+        RAW_TREE: "0a49df2c815a41525cb8ed33ec951964df47d7bb",
+        COMMON_TREE: "f0583493a44e73723f53ae312e33955f62052dd7",
+        "state": PIN_BUILT,
+        "recorded": "2026-12-30",
+        # msrawdataworkbench master 0a49df2c8, on 7cd4389a2: #64 (an Agilent .d or an mzML is told apart by the order
+        # of its precursors over all MS2 scans: a list that comes back in the same order is not DDA, and one without a
+        # fixed order is, also where the file records no isolation width) and #61 (a .wiff whose sampled product scans
+        # selected no precursor is decided from all its scan headers, so an IDA file is no longer called AIF). Built as
+        # RawMetadataExtractor-0a49df2c8-f0583493a, inventory 8c2966aa831ee3ad, provenance verified. On 880 real files
+        # (Agilent, Bruker, SCIEX, Shimadzu, Thermo and Waters data, and mzML) 136 verdicts differ from the 7cd4389a2
+        # build's: 103 DDA files that were Unknown or AIF, 28 targeted ones that were DDA or Unknown, and 5 files of no
+        # documented method that were Unknown and are DDA. No DIA, all-ion or mixed file reads otherwise.
+        "note": "DDA told from fixed lists by the order of the precursors (msrawdataworkbench #64) and .wiff files whose sampled product scans are empty (#61) with MsdialWorkbench master",
+    },
+    {
         RAW_TREE: "7cd4389a219241f7bf58c764bbd469ae187b3898",
         COMMON_TREE: "f0583493a44e73723f53ae312e33955f62052dd7",
         "state": PIN_BUILT,
