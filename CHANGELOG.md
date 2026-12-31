@@ -4,6 +4,25 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.96] - Unreleased
+
+### Changed
+- The current pinned raw-metadata extractor is msrawdataworkbench `e8670c78a` with MsdialWorkbench `f0583493a`, built as
+  `RawMetadataExtractor-e8670c78a-f0583493a` (inventory `b750b9f3326b280a`, provenance verified). `plan_extractor_build`
+  and `extractor_build_root` default to it. The `0a49df2c8` build stays a built pin that a campaign accepts, as do
+  `7cd4389a2`, `5f604462d`, `a12293c61` and `592b6dbce`. The new build has msrawdataworkbench #65:
+  - Whether a run has MS2 scans is read from the headers of all its scans. Before, 200 of them were taken at even steps,
+    and a DDA run whose cycle fits the step read as MS1 only (`FullScan`). One such file holds a whole unit whose curated
+    selection says DDA (`triage_header_disagreement`).
+  - The acquisition method does not depend on the number of sampled headers, and the Thermo `.raw` reader uses the
+    data-dependent flag of the scans. A few Thermo DDA files, mostly blanks and QC files, read as `DIA` or `PRM` before.
+  - A run whose scans state no MS level that the reader can see is `Unknown` with the warning
+    `acquisition-mode-undetermined`, not `FullScan`.
+  - 492 real files (Agilent, Bruker, SCIEX, Shimadzu, Thermo and Waters data, and mzML) were read with both builds. 10
+    verdicts differ: 7 Thermo DDA files that read as `DIA` or `PRM`, and 3 mzML files with MS2 scans that read as
+    `FullScan` and are now `Unknown`.
+- A campaign's `extractor_not_pinned` refusal lists the six built pins, current first.
+
 ## [0.5.95] - Unreleased
 
 ### Changed
