@@ -7626,6 +7626,10 @@ def classify_preflight(
             disposition["campaign"] = dict(campaign)
             _apply_disposition(current, disposition, assignments)
         current["campaign_disposition"] = disposition
+        reconciliation = disposition.get("curated_selection_reconciliation")
+        if isinstance(reconciliation, dict):
+            # The execution gate reads this record, so it must be the decision's own, not the one before it.
+            current["curated_selection_reconciliation"] = reconciliation
         _write_json(target, current)
     return disposition
 
@@ -9021,6 +9025,7 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
         ACQUISITION_FROM_FILES,
         ADMITTED_ROWS_AND_ADDED,
         _admitted_by_member,
+        _input_member,
         admitted_from,
         curated_block,
         member_for,
@@ -9043,12 +9048,13 @@ def _subset_split_curated_selection(part_manifest: dict[str, Any], stands_for: d
     members: set[str] = set()
     for path in part_manifest["input_candidates"]:
         key = _file_key(path)
-        sources = (str((lineage.get(key) or {}).get("triage_member_path") or ""), stands_for.get(key, ""), path)
-        for source in sources:
-            member = member_for(source, data_root, admitted) if source else ""
-            if member:
-                members.add(member)
-                break
+        row = lineage.get(key) or {}
+        tagged = str(row.get("triage_member_path") or "")
+        member = (member_for(tagged, data_root, admitted) if tagged else "") or _input_member(
+            path, stands_for.get(key, ""), data_root, admitted, row
+        )
+        if member:
+            members.add(member)
     chosen = [admitted[member] for member in members]
     for field in ("rows_kept", "added_members_admitted"):
         # By the placed member, so that every row naming a file of the part is kept, not the last one alone.

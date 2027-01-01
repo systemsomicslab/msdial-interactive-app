@@ -1934,7 +1934,7 @@ def _decide_disposition_from_headers(
         decision = person_decisions.get(key)
         if decision is None:
             return None
-        from .curated_selection import _admitted_by_member, converted_input_member, member_for
+        from .curated_selection import _admitted_by_member, _input_member, converted_input_member
 
         own_rows = [row for row in lineage_rows if file_key(str(row.get("path") or "")) == file_key(path)]
         tagged = next((str(row["triage_member_path"]) for row in own_rows if row.get("triage_member_path")), "")
@@ -1946,8 +1946,9 @@ def _decide_disposition_from_headers(
             if tagged and member and relative_key(tagged) != relative_key(member):
                 member = ""
         else:
-            member = tagged or member_for(
-                path, str(manifest.get("input_directory") or ""), _admitted_by_member(curated)
+            member = tagged or _input_member(
+                path, "", str(manifest.get("input_directory") or ""), _admitted_by_member(curated),
+                next(iter(own_rows), None),
             )
         if why:
             pass
