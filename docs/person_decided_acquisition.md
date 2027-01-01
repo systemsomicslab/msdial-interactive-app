@@ -30,6 +30,10 @@ a record that says `converted`, with the mzML at the source's own relative path.
 (`person_acquisition_conversion_not_recorded`), two possible files (`person_acquisition_conversion_ambiguous`) or
 another member or place (`person_acquisition_input_member_mismatch`) holds the unit; a similar name never does
 instead. A split part has no conversion records of its own: its lineage rows, copied from its parent, say it.
+A file that the repository serves by itself, converted or not, can lie at a shorter path than its member: the lease
+writes `FILES/S1.mzXML` to `raw/data/S1.mzXML`. From 0.5.97 its member is the one kept member of no archive that the
+lease writes to that place, where the declared name and the URL of the file's lineage row, as far as they are recorded,
+give that member's full path. A record that names another file, or names none, holds the unit as before.
 Where the repository leaves untargeted unset (from 0.5.87), the person's DDA, SWATH or AIF counts as a header's type
 would, if every header that was read shows MS1 and MS2, those of files that do not run too. The disposition then records
 `untargeted_inferred_from_person_decided_acquisition`, with the numbers of person-decided and header-typed inputs and

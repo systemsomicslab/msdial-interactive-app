@@ -4,6 +4,27 @@ Notable changes to MS-DIAL Interactive. The package version is kept in
 `pyproject.toml` and `msdial_app/__init__.py`; the Agent API version is separate.
 Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 
+## [0.5.97] - Unreleased
+
+### Fixed
+- A unit held to a curated selection runs where the repository serves each raw file by itself under a path that begins
+  with `FILES/`, as MetaboLights does. The lease writes `FILES/S1.mzXML` to `raw/data/S1.mzXML`, and the approved member
+  was looked for at the end of the path on disk, which is the shorter of the two. Every file was then refused as no
+  member of the selection (`not_in_selection`, `triage_header_disagreement`), and so was every acquisition that a person
+  had decided (`person_acquisition_input_member_mismatch`). The fault was the same for mzXML files converted to mzML and
+  for raw files used as they are.
+- Such a file is now named by the lease's own record of its download: the one kept member, of no archive, that the lease
+  writes to that very place, where the recorded declared name and URL give its full path. One of the two is enough where
+  the other is not recorded or the URL ends with an identifier; one that names another file leaves the unit held. Files
+  of the same name in two folders are told apart by their folders, never by the name. An archive member is named by its
+  place as before.
+- The lineage tag, the header reconciliation, a person's decision, the cross-unit check, the replay projection and the
+  parts of a split read the member in this one way. A unit that an earlier version leased needs no new download.
+- `classify_preflight` records the header reconciliation of its own decision. It left the earlier one on the manifest,
+  and the execution gate refused a unit that the new decision runs.
+- Not changed: a vendor folder (`FILES/S1.d`) that a repository serves file by file is still held, since its lineage row
+  records neither a declared name nor a URL.
+
 ## [0.5.96] - Unreleased
 
 ### Changed

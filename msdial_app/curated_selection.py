@@ -56,6 +56,7 @@ import posixpath
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
+from urllib.parse import unquote, urlsplit
 
 TRIAGE_SCHEMAS = ("msdial-unit-triage.v1", "msdial-unit-triage.v2")
 PROVENANCE_SCHEMA = "msdial-curated-selection.v1"
@@ -392,6 +393,7 @@ def replay_projection(manifest: Mapping[str, Any], interactive_version: str = ""
         if isinstance(item, dict)
     }
     inputs = []
+    kept = _admitted_by_member(block or {})
     raw_directory = _raw_directory(manifest)
     lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
     for row in lineage.get("rows") or []:
@@ -400,11 +402,13 @@ def replay_projection(manifest: Mapping[str, Any], interactive_version: str = ""
         path = str(row["path"])
         identity, basis = _input_identity(row, data_root)
         origin = _conversion_source(row)
-        # The member the input is: the triage's, else (for an mzML converted from an mzXML member) its source's, else
-        # its path made portable (_portable_path). Never absolute (review of 0.5.69: a converted input under
-        # raw/converted kept its absolute path).
+        # The member the input is: the triage's (by the lease's record, where a lease before 0.5.97 left the row without
+        # it), else (for an mzML converted from an mzXML member) its source's, else its path made portable
+        # (_portable_path). Never absolute (review of 0.5.69: a converted input under raw/converted kept its absolute
+        # path).
         member = str(
             row.get("triage_member_path")
+            or (kept.get(_downloaded_member(row, data_root, kept)) or {}).get("member_path")
             or (_portable_path(origin, data_root, raw_directory) if origin else "")
             or _portable_path(path, data_root, raw_directory)
         ).replace("\\", "/")
@@ -1735,10 +1739,50 @@ def _conversion_source(row: Mapping[str, Any]) -> str:
     return str(conversion.get("source_path") or "").strip()
 
 
-def _input_member(path: str, source: str, data_root: str, members: Iterable[str]) -> str:
-    """The kept member an input is. A converted input is the member it was read from (``source``), whatever member its
-    own name resembles; its own path is asked only where that names none."""
-    return (member_for(source, data_root, members) if source else "") or member_for(path, data_root, members)
+def _input_member(
+    path: str, source: str, data_root: str, members: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any] | None
+) -> str:
+    """The kept member an input is: the one the lease's record of its download names (_downloaded_member, from its
+    lineage ``row``), else the one its place names. A converted input is the member it was read from (``source``),
+    whatever member its own name resembles; its own path is asked only where that names none."""
+    return (
+        _downloaded_member(row or {}, data_root, members)
+        or (member_for(source, data_root, members) if source else "")
+        or member_for(path, data_root, members)
+    )
+
+
+def _downloaded_member(row: Mapping[str, Any], data_root: str, members: Mapping[str, Mapping[str, Any]]) -> str:
+    """The kept member (a key of ``members``, _admitted_by_member's) that a file downloaded as itself is, by the record
+    the lease made of it, or ''. ``row`` is the lineage row of the file, or of the mzML converted from it.
+
+    member_for asks whether the place on disk ends with the member, and the repository's own path can be the longer of
+    the two: the lease writes FILES/S1.mzXML of MetaboLights to raw/data/S1.mzXML (_safe_relative_name). The one member
+    of no archive that the lease writes to this very place is the file, where the record names it: among its declared
+    names and as the end of its URL. Either may be missing (a URL may end with an identifier, not with a file name), and
+    one that names another file leaves the member unnamed.
+    """
+    source = row.get("source") if isinstance(row.get("source"), dict) else {}
+    if isinstance(source.get("conversion"), dict):
+        origin = source["conversion"].get("source_row")
+        if not isinstance(origin, dict) or _file_key(origin.get("path")) != _file_key(_conversion_source(row)):
+            return ""
+        row, source = origin, origin.get("source") if isinstance(origin.get("source"), dict) else {}
+    place = _member_key(_below(row.get("path"), data_root))
+    url = str(source.get("url") or "").strip()
+    if row.get("kind") != "file" or not place or not url:
+        return ""
+    placed = [key for key in (place, "files/" + place)
+              if key in members and not str(members[key].get("archive") or "").strip()]
+    if len(placed) != 1:
+        return ""
+    declared = {_member_key(name) for name in row.get("declared_names") or []}
+    address = _member_key(unquote(urlsplit(url).path))
+    if PurePosixPath(address).suffix:
+        named = ("/" + address).endswith("/" + placed[0]) and (not declared or placed[0] in declared)
+    else:
+        named = placed[0] in declared
+    return placed[0] if named else ""
 
 
 def _below(path_text: Any, directory: str) -> str:
@@ -1759,9 +1803,9 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
     Only the recorded conversion names it: the source its lineage row and its conversion record state, which must be
     one file under the data root, from a conversion recorded as completed. The converted file's own name and place
     never name it, but the file has to lie where the lease writes that source's mzML
-    (repository_reanalysis._converted_destination). The source is a member as member_for reads it; where it lies below
-    a leading folder the member path does not name, no other recorded original may be that member too. A member path
-    kept from two archives names no single file.
+    (repository_reanalysis._converted_destination). The source is a member as _downloaded_member or else member_for
+    reads it; where it does not lie at the member's own path, no other recorded original may be that member too. A
+    member path kept from two archives names no single file.
     """
     block = curated_block(manifest) or {}
     data_root = str(manifest.get("input_directory") or "")
@@ -1779,7 +1823,9 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
         return member_for(below, "", admitted) if below else ""
 
     key, source = next(iter(own.items()))
-    member = member_of(source)
+    lineage_row = _lineage_by_input(manifest).get(_file_key(path)) or {}
+    member = (_downloaded_member(lineage_row, data_root, admitted) if _conversion_source(lineage_row) else "") or (
+        member_of(source))
     written = str(PurePosixPath(_below(source, data_root) or "-").with_suffix(".mzML"))
     if not member or _member_key(_below(path, _raw_directory(manifest) + "/converted")) != _member_key(written):
         return "", ""
@@ -1797,9 +1843,20 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
         for row in [*(lineage.get("rows") or []), *(lineage.get("excluded") or [])]:
             if isinstance(row, dict) and str(row.get("path") or "").strip() and _file_key(row["path"]) not in sources:
                 originals[_file_key(row["path"])] = str(row["path"])
-        if any(name != key and member_of(text) == member for name, text in originals.items()):
+        file_name = member.rpartition("/")[2]
+        if any(name != key and name.endswith(file_name) and member_of(text) == member
+               for name, text in originals.items()):
             return "", CONVERSION_AMBIGUOUS
     return named, ""
+
+
+def _lineage_by_input(manifest: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """{input (file key): its lineage row}, the excluded inputs' too."""
+    lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
+    return {
+        _file_key(str(row.get("path") or "")): row
+        for row in [*(lineage.get("excluded") or []), *(lineage.get("rows") or [])] if isinstance(row, dict)
+    }
 
 
 def curated_block(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1896,7 +1953,7 @@ def tag_curated_lineage(table: dict[str, Any], project: Any, data_root: Path) ->
     for row in [*(table.get("rows") or []), *(table.get("excluded") or [])]:
         if not isinstance(row, dict):
             continue
-        member = _input_member(str(row.get("path") or ""), _conversion_source(row), str(data_root), by_member)
+        member = _input_member(str(row.get("path") or ""), _conversion_source(row), str(data_root), by_member, row)
         if member:
             kept = by_member[member]
             row["selected_by"] = "curated_selection"
@@ -2057,13 +2114,15 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
     data_root = str(manifest.get("input_directory") or "")
     raw_directory = _raw_directory(manifest)
     sources = _conversion_sources(manifest)
+    lineage_rows = _lineage_by_input(manifest)
     files: list[dict[str, Any]] = []
     disagreements: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in per_file:
         path = str(entry["file"])
         # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
-        member = _input_member(path, sources.get(_file_key(path), ""), data_root, by_member)
+        member = _input_member(path, sources.get(_file_key(path), ""), data_root, by_member,
+                               lineage_rows.get(_file_key(path)))
         relative = _portable_path(path, data_root, raw_directory)
         if not member:
             item = {"file": relative, "member_path": None, "result": "disagree", "reason": "not_in_selection",
@@ -2381,7 +2440,7 @@ def _unit_view(
             continue
         path = str(row["path"])
         relative = _relative(path, data_root)
-        member = _input_member(path, _conversion_source(row), data_root, kept)
+        member = _input_member(path, _conversion_source(row), data_root, kept, row)
         role = str((kept.get(member) or {}).get("role") or "").strip().casefold() if member else ""
         name = PurePosixPath(relative).name
         sample_id = str(row.get("sample_id") or "")
