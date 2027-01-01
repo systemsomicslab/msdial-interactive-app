@@ -1760,28 +1760,40 @@ def _downloaded_member(row: Mapping[str, Any], data_root: str, members: Mapping[
     the two: the lease writes FILES/S1.mzXML of MetaboLights to raw/data/S1.mzXML (_safe_relative_name). The one member
     of no archive that the lease writes to this very place is the file, where the record names it: among its declared
     names and as the end of its URL. Either may be missing (a URL may end with an identifier, not with a file name), and
-    one that names another file leaves the member unnamed.
+    one that names another file leaves the member unnamed. So does a URL in another case than both the member and the
+    declared name: FILES/S1.raw and FILES/s1.raw are two files of a repository with one place on this disk.
+
+    A converted file also has to lie where the lease writes that source's mzML (_converted_destination): a renamed one,
+    or a second one of the same source, is not named here.
     """
     source = row.get("source") if isinstance(row.get("source"), dict) else {}
     if isinstance(source.get("conversion"), dict):
         origin = source["conversion"].get("source_row")
         if not isinstance(origin, dict) or _file_key(origin.get("path")) != _file_key(_conversion_source(row)):
             return ""
+        written = PurePosixPath(_below(origin.get("path"), data_root) or "-").with_suffix(".mzML")
+        converted = posixpath.dirname(posixpath.normpath(str(data_root or "").replace("\\", "/"))) + "/converted"
+        if _member_key(_below(row.get("path"), converted)) != _member_key(written):
+            return ""
         row, source = origin, origin.get("source") if isinstance(origin.get("source"), dict) else {}
     place = _member_key(_below(row.get("path"), data_root))
     url = str(source.get("url") or "").strip()
     if row.get("kind") != "file" or not place or not url:
         return ""
-    placed = [key for key in (place, "files/" + place)
+    # The lease leaves out one leading FILES/, so what lies at files/S1.raw is FILES/FILES/S1.raw, not FILES/S1.raw.
+    placed = [key for key in ("files/" + place, *(() if place.startswith("files/") else (place,)))
               if key in members and not str(members[key].get("archive") or "").strip()]
     if len(placed) != 1:
         return ""
-    declared = {_member_key(name) for name in row.get("declared_names") or []}
-    address = _member_key(unquote(urlsplit(url).path))
+    declared = [_selection_member(name) for name in row.get("declared_names") or []]
+    same = [name for name in declared if _member_key(name) == placed[0]]
+    address = "/" + _selection_member(unquote(urlsplit(url).path))
     if PurePosixPath(address).suffix:
-        named = ("/" + address).endswith("/" + placed[0]) and (not declared or placed[0] in declared)
+        named = (bool(same) or not declared) and any(
+            address.endswith("/" + name) for name in (_selection_member(members[placed[0]].get("member_path")), *same)
+        )
     else:
-        named = placed[0] in declared
+        named = bool(same)
     return placed[0] if named else ""
 
 
@@ -1851,12 +1863,14 @@ def converted_input_member(manifest: Mapping[str, Any], path: str) -> tuple[str,
 
 
 def _lineage_by_input(manifest: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """{input (file key): its lineage row}, the excluded inputs' too."""
+    """{input (file key): its lineage row}, the excluded inputs' too; {} for an input with two rows that differ."""
     lineage = manifest.get("input_lineage") if isinstance(manifest.get("input_lineage"), dict) else {}
-    return {
-        _file_key(str(row.get("path") or "")): row
-        for row in [*(lineage.get("excluded") or []), *(lineage.get("rows") or [])] if isinstance(row, dict)
-    }
+    found: dict[str, dict[str, Any]] = {}
+    for row in [*(lineage.get("excluded") or []), *(lineage.get("rows") or [])]:
+        if isinstance(row, dict):
+            key = _file_key(str(row.get("path") or ""))
+            found[key] = row if found.get(key, row) == row else {}
+    return found
 
 
 def curated_block(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -2055,11 +2069,6 @@ def _conversion_completed(manifest: Mapping[str, Any], path: str) -> bool:
     )
 
 
-def _conversion_sources(manifest: Mapping[str, Any]) -> dict[str, str]:
-    """{converted input path (file key): its source's path}, from the lineage rows and the recorded conversions."""
-    return {key: next(iter(sources.values())) for key, sources in _recorded_conversions(manifest).items()}
-
-
 def _acquisition_result(triage_value: str, header_value: str) -> str:
     triage = str(triage_value or "").upper()
     header = str(header_value or "")
@@ -2113,16 +2122,18 @@ def reconcile_curated_selection(manifest: Mapping[str, Any]) -> dict[str, Any] |
     split = isinstance(block.get("polarity_split"), dict)
     data_root = str(manifest.get("input_directory") or "")
     raw_directory = _raw_directory(manifest)
-    sources = _conversion_sources(manifest)
+    conversions = _recorded_conversions(manifest)
     lineage_rows = _lineage_by_input(manifest)
     files: list[dict[str, Any]] = []
     disagreements: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in per_file:
         path = str(entry["file"])
-        # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69).
-        member = _input_member(path, sources.get(_file_key(path), ""), data_root, by_member,
-                               lineage_rows.get(_file_key(path)))
+        # An mzXML member converted to mzML under raw/converted: the kept row is its source's (review of 0.5.69). Where
+        # the records state two sources for it, the record of no one download names it.
+        sources = list((conversions.get(_file_key(path)) or {}).values())
+        member = _input_member(path, next(iter(sources), ""), data_root, by_member,
+                               lineage_rows.get(_file_key(path)) if len(sources) < 2 else None)
         relative = _portable_path(path, data_root, raw_directory)
         if not member:
             item = {"file": relative, "member_path": None, "result": "disagree", "reason": "not_in_selection",

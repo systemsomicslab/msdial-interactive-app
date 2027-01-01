@@ -272,6 +272,29 @@ class TwoMembersOfOneFileName(_SingleFileUnit):
                "source": {"url": SITE + "FILES/day1/Run_A.raw"}}
         self.assertEqual("", cs._input_member(row["path"], "", "D:/ws/raw/data", kept, row))
 
+    def test_two_files_whose_names_differ_in_case_alone_are_not_one(self) -> None:
+        """Both have one place on this disk, where the second overwrites the first in a lease without the store."""
+        def named(member: str, url: str, declared: list[str]) -> str:
+            row = {"path": "D:/ws/raw/data/Run_A.raw", "kind": "file", "declared_names": declared,
+                   "source": {"url": SITE + url}}
+            return cs._input_member(row["path"], "", "D:/ws/raw/data", {"files/run_a.raw": {"member_path": member}}, row)
+
+        upper, lower = "FILES/Run_A.raw", "FILES/run_a.raw"
+        self.assertEqual("", named(upper, lower, [upper]))
+        self.assertEqual("", named(lower, upper, [lower]))
+        self.assertEqual("", named(upper, lower, []))
+        # The file the URL names is the member itself, or is the one listed file, which the triage wrote otherwise.
+        self.assertEqual("files/run_a.raw", named(lower, lower, [upper]))
+        self.assertEqual("files/run_a.raw", named(lower, upper, [upper]))
+
+    def test_a_folder_of_its_own_named_files_is_part_of_the_name(self) -> None:
+        kept = {"files/run_a.raw": {"member_path": "FILES/Run_A.raw"},
+                "files/files/run_a.raw": {"member_path": "FILES/FILES/Run_A.raw"}}
+        row = {"path": "D:/ws/raw/data/FILES/Run_A.raw", "kind": "file",
+               "declared_names": ["FILES/FILES/Run_A.raw", "FILES/Run_A.raw"],
+               "source": {"url": SITE + "FILES/FILES/Run_A.raw"}}
+        self.assertEqual("files/files/run_a.raw", cs._input_member(row["path"], "", "D:/ws/raw/data", kept, row))
+
 
 class OnlyAnAgreeingRecordNamesTheMember(_SingleFileUnit):
     """A record that is missing, or that names another file, leaves the whole unit held."""
@@ -313,7 +336,8 @@ class OnlyAnAgreeingRecordNamesTheMember(_SingleFileUnit):
             self.accepted(manifest)
 
     def test_a_url_of_another_file_is_refused(self) -> None:
-        for url in ("FILES/Run_B{0}", "FILES/other/Run_A{0}", "Run_A{0}", "FILES/Run_A{0}.zip", "FILES/Run_A.mzML"):
+        for url in ("FILES/Run_B{0}", "FILES/other/Run_A{0}", "Run_A{0}", "FILES/Run_A{0}.zip", "FILES/Run_A.mzML",
+                    "FILES/run_a{0}"):
             def change(row, members):
                 row["source"]["url"] = SITE + url.format(Path(members[0]).suffix)
 
@@ -360,6 +384,58 @@ class OnlyAnAgreeingRecordNamesTheMember(_SingleFileUnit):
         for members, keys, manifest in self.each(lambda row, members: None):
             cs.curated_block(manifest)["rows_kept"][0]["archive"] = "study.zip"
             self.refused(manifest, keys[0])
+
+
+class OnlyOneRecordedConversionNamesTheMember(_SingleFileUnit):
+    """Without a person's decision the reconciliation alone holds a converted file to the selection."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lease(types=("DIA", "DIA"), decided=False)
+        self.manifest = self.preflight(method="DIA")
+        self.untag(self.manifest)
+        self.rows = self.manifest["input_lineage"]["rows"]
+        self.records = self.manifest["input_conversions"]["records"]
+
+    def unnamed(self, *names: str) -> None:
+        disposition = decide_disposition(self.manifest)
+        self.assertEqual(("skip", ["triage_header_disagreement"]), (disposition["disposition"], disposition["reasons"]))
+        self.assertEqual(list(names), [Path(item["file"]).name for item in
+                                       disposition["curated_selection_reconciliation"]["files"]
+                                       if item["member_path"] is None])
+
+    def test_the_unit_as_recorded_runs(self) -> None:
+        self.runs_with_every_member_named({"campaign_disposition": decide_disposition(self.manifest)}, RUNS)
+
+    def test_a_record_of_another_source(self) -> None:
+        self.records[0]["source"]["path"] = self.records[1]["source"]["path"]
+        self.unnamed("Run_A.mzML")
+
+    def test_two_lineage_rows_of_one_file(self) -> None:
+        for place in (0, 2):
+            with self.subTest(place=place):
+                other = {**copy.deepcopy(self.rows[-1 if place == 0 else 1]), "path": self.rows[0]["path"]}
+                self.rows.insert(place, other)
+                self.unnamed("Run_A.mzML")
+                self.rows.remove(other)
+
+    def test_conversions_exchanged_in_every_record(self) -> None:
+        for first, second in (self.rows, self.records):
+            first["source"], second["source"] = second["source"], first["source"]
+        self.unnamed("Run_A.mzML", "Run_B.mzML")
+
+    def test_a_second_converted_file_of_one_source(self) -> None:
+        path = str(Path(self.rows[0]["path"]).parent / "copy" / "Run_A.mzML")
+        self.rows.append({**copy.deepcopy(self.rows[0]), "path": path})
+        record = copy.deepcopy(self.records[0])
+        record["output"]["path"] = path
+        self.records.append(record)
+        inspected = self.manifest["raw_metadata_preflight"]["summary"]["per_file"]
+        inspected.append({**inspected[0], "file": path})
+        self.manifest["input_candidates"].append(path)
+        self.unnamed("Run_A.mzML")
+        files = decide_disposition(self.manifest)["curated_selection_reconciliation"]["files"]
+        self.assertEqual([*RUNS, None], [item["member_path"] for item in files])
 
 
 class AnArchiveMemberIsNamedAsBefore(unittest.TestCase):

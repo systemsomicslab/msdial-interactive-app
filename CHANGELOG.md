@@ -16,8 +16,12 @@ Agent API 0.5 requires the repository split endpoint introduced after API 0.4.
 - Such a file is now named by the lease's own record of its download: the one kept member, of no archive, that the lease
   writes to that very place, where the recorded declared name and URL give its full path. One of the two is enough where
   the other is not recorded or the URL ends with an identifier; one that names another file leaves the unit held. Files
-  of the same name in two folders are told apart by their folders, never by the name. An archive member is named by its
-  place as before.
+  of the same name in two folders are told apart by their folders, never by the name. Two files whose names differ in
+  case alone have one place on a Windows disk; the URL then has to give the member's own spelling, or that of the one
+  listed file. An archive member is named by its place as before.
+- A converted file is named through such a download only where the lineage and the conversion records state one source
+  for it and it lies where the lease writes that source's mzML. A renamed file, a second file of the same source, or two
+  recorded sources leave the unit held (`not_in_selection`), with or without a person's decision.
 - The lineage tag, the header reconciliation, a person's decision, the cross-unit check, the replay projection and the
   parts of a split read the member in this one way. A unit that an earlier version leased needs no new download.
 - `classify_preflight` records the header reconciliation of its own decision. It left the earlier one on the manifest,
